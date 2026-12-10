@@ -12,6 +12,9 @@
     <tag k="addr:city" v="Ponta Delgada"/>
   </node>
   <node id="10" lat="40.200" lon="-7.500"/>
+  <node id="30" lat="41.000" lon="-8.000"/>
+  <node id="31" lat="41.001" lon="-8.001"/>
+  <node id="32" lat="41.002" lon="-8.002"/>
   <node id="11" lat="40.201" lon="-7.501"/>
   <way id="20">
     <nd ref="10"/>

@@ -150,6 +150,21 @@ describe('postal HTTP routes', () => {
         assert.ok(!('geometry' in body.data[0]))
     })
 
+    it('GET /postal/search applies every token in Mongo so totals stay correct', async () => {
+        const miss = await ctx.app.inject({
+            method: 'GET',
+            url: '/postal/search?q=monsenhor+xyzzy&limit=20'
+        })
+        assert.equal(miss.json().total, 0)
+        assert.equal(miss.json().data.length, 0)
+        const hit = await ctx.app.inject({
+            method: 'GET',
+            url: '/postal/search?q=monsenhor+fundão&limit=20'
+        })
+        assert.equal(hit.json().total, 1)
+        assert.equal(hit.json().data.length, 1)
+    })
+
     it('GET /postal/autocomplete prefixes street_norm', async () => {
         const res = await ctx.app.inject({
             method: 'GET',

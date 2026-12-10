@@ -22,11 +22,14 @@ function isNearFilter(spec) {
 
 function matches(doc, filter) {
     if (!filter || Object.keys(filter).length === 0) return true
+    if (Array.isArray(filter.$and)) {
+        if (!filter.$and.every(sub => matches(doc, sub))) return false
+    }
     if (Array.isArray(filter.$or)) {
         if (!filter.$or.some(sub => matches(doc, sub))) return false
     }
     for (const [key, spec] of Object.entries(filter)) {
-        if (key === '$or') continue
+        if (key === '$or' || key === '$and') continue
         if (key === 'location' && isNearFilter(spec)) continue
         if (!valueMatches(doc[key], spec)) return false
     }

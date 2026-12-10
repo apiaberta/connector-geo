@@ -1,6 +1,6 @@
 import parseOSM from 'osm-pbf-parser'
 import { Readable } from 'node:stream'
-import { osmAddressFromTags } from './parse-osm.js'
+import { centroidOf, osmAddressFromTags, rewindableSource, wayHasAddress } from './parse-osm.js'
 
 function asReadable(source) {
     if (!source) return null
@@ -10,22 +10,31 @@ function asReadable(source) {
     return source
 }
 
+async function scanOsmPbf(source, onItem) {
+    const parser = parseOSM()
+    const readable = asReadable(source)
+    if (!readable) return
+    await new Promise((resolve, reject) => {
+        parser.on('data', (items) => {
+            const list = Array.isArray(items) ? items : [items]
+            for (const item of list) onItem(item)
+        })
+        parser.on('end', resolve)
+        parser.on('error', reject)
+        readable.on('error', reject)
+        readable.pipe(parser)
+    })
+}
+
 /**
- * Stream-parse an OSM PBF. Same address rules as parseOsmXml (nodes + way centroids).
+ * Two-pass OSM PBF parse: collect node ids used by addr:* ways, then keep
+ * only those coordinates. Node addresses are emitted on the first pass.
  */
 export async function parseOsmPbf(source, { onAddress } = {}) {
-    const recentNodes = new Map()
-    const RECENT_LIMIT = 50_000
+    const rewind = rewindableSource(source)
+    const needed = new Set()
     let addressCount = 0
     let withPostcode = 0
-
-    function remember(id, lat, lon) {
-        recentNodes.set(String(id), { lat, lon })
-        if (recentNodes.size > RECENT_LIMIT) {
-            const first = recentNodes.keys().next().value
-            recentNodes.delete(first)
-        }
-    }
 
     function emit(doc) {
         if (!doc) return
@@ -34,39 +43,34 @@ export async function parseOsmPbf(source, { onAddress } = {}) {
         onAddress?.(doc)
     }
 
-    function handle(item) {
+    await scanOsmPbf(rewind.open(), (item) => {
         if (!item) return
         if (item.type === 'node') {
             if (Number.isFinite(item.lat) && Number.isFinite(item.lon)) {
-                remember(item.id, item.lat, item.lon)
                 emit(osmAddressFromTags(item.id, item.lat, item.lon, item.tags || {}, 'node'))
             }
             return
         }
-        if (item.type === 'way') {
-            const tags = item.tags || {}
-            if (!(tags['addr:street'] || tags['addr:housenumber'] || tags['addr:postcode'])) return
-            const pts = (item.refs || []).map(id => recentNodes.get(String(id))).filter(Boolean)
-            if (!pts.length) return
-            const lat = pts.reduce((s, p) => s + p.lat, 0) / pts.length
-            const lon = pts.reduce((s, p) => s + p.lon, 0) / pts.length
-            emit(osmAddressFromTags(item.id, lat, lon, tags, 'way'))
+        if (item.type === 'way' && wayHasAddress(item.tags)) {
+            for (const id of item.refs || []) needed.add(String(id))
         }
-    }
+    })
 
-    const parser = parseOSM()
-    const readable = asReadable(source)
-    if (!readable) return { addressCount: 0, withPostcode: 0 }
-
-    await new Promise((resolve, reject) => {
-        parser.on('data', (items) => {
-            const list = Array.isArray(items) ? items : [items]
-            for (const item of list) handle(item)
-        })
-        parser.on('end', resolve)
-        parser.on('error', reject)
-        readable.on('error', reject)
-        readable.pipe(parser)
+    const coords = new Map()
+    await scanOsmPbf(rewind.open(), (item) => {
+        if (!item) return
+        if (item.type === 'node' && needed.has(String(item.id))) {
+            if (Number.isFinite(item.lat) && Number.isFinite(item.lon)) {
+                coords.set(String(item.id), { lat: item.lat, lon: item.lon })
+            }
+            return
+        }
+        if (item.type === 'way' && wayHasAddress(item.tags)) {
+            const pts = (item.refs || []).map(id => coords.get(String(id))).filter(Boolean)
+            const center = centroidOf(pts)
+            if (!center) return
+            emit(osmAddressFromTags(item.id, center.lat, center.lon, item.tags || {}, 'way'))
+        }
     })
 
     return { addressCount, withPostcode }

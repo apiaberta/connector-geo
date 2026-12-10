@@ -22,6 +22,7 @@ import { parseOsmXml } from './parse-osm.js'
 import { osmFormatFromUrl, parseOsmPbf } from './parse-osm-pbf.js'
 import { streetNorm } from './normalize.js'
 import { POSTAL_INGEST_ENABLED } from '../config.js'
+import { downloadWithResume } from './download.js'
 
 function generationId(date = new Date()) {
     return date.toISOString()
@@ -481,7 +482,9 @@ export async function syncOsm({
     batch = POSTAL_BATCH,
     now = new Date(),
     source,
-    logger
+    logger,
+    tmpDir = POSTAL_TMP_DIR,
+    inactivityMs = 30_000
 } = {}) {
     const generation = generationId(now)
     await SyncStateModel.updateOne(
@@ -489,17 +492,16 @@ export async function syncOsm({
         { $set: { osm_attempt_at: now } },
         { upsert: true }
     )
+    let downloaded = null
     try {
         let osmSource = source
-        let format = source ? 'xml' : osmFormatFromUrl(osmUrl)
+        let format = source ? (Buffer.isBuffer(source) || source?.path ? osmFormatFromUrl(osmUrl) : 'xml') : osmFormatFromUrl(osmUrl)
         if (!osmSource) {
-            const res = await withRetries(
-                () => fetchResponse(osmUrl, { fetchImpl, timeoutMs }),
-                { attempts: 3, delayMs: 400 }
-            )
-            const read = osmReader(res, osmUrl)
-            format = read.format
-            osmSource = read.stream || await responseText(res)
+            await mkdir(tmpDir, { recursive: true })
+            downloaded = join(tmpDir, `osm-${now.getTime()}.pbf`)
+            await downloadWithResume(osmUrl, downloaded, { fetchImpl, inactivityMs })
+            osmSource = { path: downloaded }
+            format = osmFormatFromUrl(osmUrl)
         }
         const ingest = format === 'pbf' ? ingestOsmPbf : ingestOsmXml
         const r = await ingest(osmSource, {
@@ -529,6 +531,8 @@ export async function syncOsm({
             { upsert: true }
         )
         throw err
+    } finally {
+        if (downloaded) await unlink(downloaded).catch(() => {})
     }
 }
 

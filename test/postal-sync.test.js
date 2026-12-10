@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createMemoryModel } from './helpers.js'
+import { mkdtemp, readFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import {
     ingestBnmGml,
     ingestOsmXml,
@@ -13,6 +15,7 @@ import {
     withRetries
 } from '../src/postal/sync.js'
 import { osmFormatFromUrl } from '../src/postal/parse-osm-pbf.js'
+import { downloadWithResume } from '../src/postal/download.js'
 
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), 'fixtures')
 
@@ -166,6 +169,40 @@ describe('postal ingest', () => {
             retryDelayMs: 0
         })
         assert.equal(m.StreetModel.store.some(s => s.name === 'Rua Velha'), false)
+    })
+
+    it('resumes an OSM download after idle abort using Range', async () => {
+        const dir = await mkdtemp(join(tmpdir(), 'osm-dl-'))
+        const dest = join(dir, 'portugal.pbf')
+        let hits = 0
+        const fetchImpl = async (_url, opts = {}) => {
+            hits++
+            if (hits === 1) {
+                return {
+                    ok: true,
+                    status: 200,
+                    body: (async function* () {
+                        yield Buffer.from('hello')
+                        throw new Error('idle timeout')
+                    })()
+                }
+            }
+            assert.match(String(opts.headers?.Range || ''), /bytes=5-/)
+            return {
+                ok: true,
+                status: 206,
+                body: (async function* () {
+                    yield Buffer.from(' world')
+                })()
+            }
+        }
+        const r = await downloadWithResume('https://download.geofabrik.de/europe/portugal/portugal-latest.osm.pbf', dest, {
+            fetchImpl,
+            inactivityMs: 0,
+            sleepFn: async () => {}
+        })
+        assert.equal(hits, 2)
+        assert.equal(await readFile(r.path, 'utf8'), 'hello world')
     })
 
     it('does not run postal startup ingest unless POSTAL_INGEST_ENABLED', async () => {

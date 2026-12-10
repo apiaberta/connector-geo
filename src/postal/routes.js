@@ -52,29 +52,32 @@ function extraFilters(query) {
     return filter
 }
 
-function searchFilter(q, query) {
+export function searchFilter(q, query) {
     const filter = extraFilters(query)
     const norm = streetNorm(q) || foldText(q)
     if (norm) {
         const tokens = norm.split(' ').filter(Boolean)
-        const primary = tokens[0]
-        filter.$or = [
-            { street_norm: regexContains(primary) },
-            { locality_norm: regexContains(primary) }
-        ]
+        const clauses = tokens.map(token => ({
+            $or: [
+                { street_norm: regexContains(token) },
+                { locality_norm: regexContains(token) },
+                { postal_code: regexContains(token) },
+                { municipality_name: regexContains(token) }
+            ]
+        }))
         const digits = q.replace(/\D/g, '')
         if (digits.length >= 4) {
-            filter.$or.push({ postal_code: regexContains(q.trim()) }, { cp4: digits.slice(0, 4) })
+            clauses.push({
+                $or: [
+                    { postal_code: regexContains(q.trim()) },
+                    { cp4: digits.slice(0, 4) }
+                ]
+            })
         }
-        filter._tokens = tokens
+        if (clauses.length === 1) Object.assign(filter, clauses[0])
+        else if (clauses.length > 1) filter.$and = clauses
     }
     return filter
-}
-
-function matchesTokens(doc, tokens) {
-    if (!tokens?.length) return true
-    const hay = `${doc.street_norm || ''} ${doc.locality_norm || ''} ${doc.postal_code || ''} ${doc.municipality_name || ''}`.toLowerCase()
-    return tokens.every(t => hay.includes(t))
 }
 
 export function compareStreetId(a, b) {
@@ -160,14 +163,10 @@ export function createPostalRoutes({
             }
             const { page, limit, skip } = pageParams(req.query)
             const filter = searchFilter(q, req.query)
-            const tokens = filter._tokens
-            delete filter._tokens
-            const [rawRows, rawTotal] = await Promise.all([
+            const [rows, total] = await Promise.all([
                 findBoth(Address, OsmAddress, filter, { location: 1, street: 1, street_norm: 1, house_number: 1, locality: 1, locality_norm: 1, postal_code: 1, cp4: 1, cp3: 1, parish_code: 1, parish_name: 1, municipality_code: 1, municipality_name: 1, district_code: 1, district_name: 1, source: 1, id: 1, _id: 1 }, { skip, limit }),
                 countBoth(Address, OsmAddress, filter)
             ])
-            const rows = rawRows.filter(d => matchesTokens(d, tokens))
-            const total = tokens?.length > 1 ? rows.length : rawTotal
             return paged(rows.map(d => publicAddress(d)), {
                 page, limit, total
             })
