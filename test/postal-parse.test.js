@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parseAtomFeed } from '../src/postal/parse-atom.js'
+import { isXmlPayload, parseAtomFeed } from '../src/postal/parse-atom.js'
 import { parseBnmGml } from '../src/postal/parse-bnm.js'
 import { parseOsmXml } from '../src/postal/parse-osm.js'
 
@@ -54,5 +54,16 @@ describe('BNM ATOM parser', () => {
         assert.deepEqual(r.feeds, ['https://inspire.ine.pt/AD/atom/CDG_AD_BNM_pc_Norte_Atom.xml'])
         assert.equal(r.downloads.length, 1)
         assert.match(r.downloads[0].href, /EPSG4258/)
+    })
+
+    it('rejects HTML maintenance pages and empty bodies before SAX parsing', () => {
+        const html = '<!doctype html><html><head><title>Site em manutenção</title></head></html>'
+        assert.equal(isXmlPayload(html, 'text/html'), false)
+        assert.equal(isXmlPayload(html, 'application/xml'), false)
+        assert.equal(isXmlPayload('', 'application/atom+xml'), false)
+        const atom = readFileSync(join(FIXTURES, 'bnm-atom.xml'), 'utf8')
+        assert.equal(isXmlPayload(atom, 'application/atom+xml'), true)
+        assert.equal(isXmlPayload(atom, ''), true)
+        assert.equal(isXmlPayload(atom, 'text/xml; charset=utf-8'), true)
     })
 })

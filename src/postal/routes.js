@@ -17,7 +17,7 @@ import {
     publicStreet
 } from './format.js'
 import { foldText, pageParams, streetNorm } from './normalize.js'
-import { escapeRegex, parishMunicipalityFilter } from '../dicofre.js'
+import { escapeRegex, exactNameRegex, parishMunicipalityFilter } from '../dicofre.js'
 
 const AUTOCOMPLETE_MAX = 10
 
@@ -36,7 +36,7 @@ function extraFilters(query) {
         if (m.municipality_code) filter.municipality_code = m.municipality_code
         else if (m.district_code) filter.district_code = m.district_code
         else if (m.codigoine) filter.parish_code = m.codigoine
-        else if (query.municipality) filter.municipality_name = regexContains(foldText(query.municipality) ? query.municipality : query.municipality)
+        else filter.municipality_name = exactNameRegex(query.municipality)
     }
     if (query.parish) {
         const p = parishMunicipalityFilter(query.parish)
@@ -46,9 +46,20 @@ function extraFilters(query) {
     if (query.district) {
         const d = parishMunicipalityFilter(query.district)
         if (d.district_code) filter.district_code = d.district_code
-        else filter.district_name = regexContains(query.district)
+        else filter.district_name = exactNameRegex(query.district)
     }
     if (query.cp4) filter.cp4 = String(query.cp4).replace(/\D/g, '').slice(0, 4)
+    return filter
+}
+
+function listFilters(extra) {
+    const filter = {}
+    if (extra.municipality_code) filter.municipality_code = extra.municipality_code
+    if (extra.municipality_name) filter.municipality_name = extra.municipality_name
+    if (extra.parish_code) filter.parish_code = extra.parish_code
+    if (extra.district_code) filter.district_code = extra.district_code
+    if (extra.district_name) filter.district_name = extra.district_name
+    if (extra.cp4) filter.cp4 = extra.cp4
     return filter
 }
 
@@ -235,12 +246,7 @@ export function createPostalRoutes({
 
         fastify.get('/streets', async (req, reply) => {
             const { page, limit, skip } = pageParams(req.query)
-            const filter = {}
-            const extra = extraFilters(req.query)
-            if (extra.municipality_code) filter.municipality_code = extra.municipality_code
-            if (extra.parish_code) filter.parish_code = extra.parish_code
-            if (extra.district_code) filter.district_code = extra.district_code
-            if (extra.cp4) filter.cp4 = extra.cp4
+            const filter = listFilters(extraFilters(req.query))
             if (!Object.keys(filter).length) {
                 return reply.code(400).send({ error: 'Provide municipality, parish, district or cp4' })
             }
@@ -253,11 +259,7 @@ export function createPostalRoutes({
 
         fastify.get('/localities', async (req) => {
             const { page, limit, skip } = pageParams(req.query)
-            const extra = extraFilters(req.query)
-            const filter = {}
-            if (extra.municipality_code) filter.municipality_code = extra.municipality_code
-            if (extra.district_code) filter.district_code = extra.district_code
-            if (extra.cp4) filter.cp4 = extra.cp4
+            const filter = listFilters(extraFilters(req.query))
             const [docs, total] = await Promise.all([
                 Locality.find(filter).sort({ name: 1, _id: 1 }).skip(skip).limit(limit).lean(),
                 Locality.countDocuments(filter)

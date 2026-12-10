@@ -7,6 +7,7 @@ import {
     isLegacyParishDuplicate,
     municipalityCode,
     parishKeepKeys,
+    exactNameRegex,
     parishMunicipalityFilter,
     parishStableKey,
     splitParishLabel
@@ -56,8 +57,30 @@ describe('dicofre', () => {
         assert.deepEqual(parishMunicipalityFilter('05'), { district_code: '05' })
         assert.deepEqual(parishMunicipalityFilter('050411'), { codigoine: '050411' })
         const named = parishMunicipalityFilter('Fundão')
-        assert.ok(named.municipality instanceof RegExp)
-        assert.equal(named.municipality.test('Fundão'), true)
+        assert.equal(named.$or[0].municipality_norm, 'fundao')
+        assert.equal(named.$or[1].municipality.test('Fundão'), true)
+        assert.equal(named.$or[1].municipality.test('FUNDÃO'), true)
+        assert.equal(named.$or[1].municipality.test('fundao'), true)
+        assert.equal(named.$or[1].municipality.test('Porto de Mós'), false)
+
+        const porto = parishMunicipalityFilter('Porto')
+        assert.equal(porto.$or[1].municipality.test('Porto'), true)
+        assert.equal(porto.$or[1].municipality.test('Porto de Mós'), false)
+        assert.equal(porto.$or[1].municipality.test('Vila do Porto'), false)
+        assert.equal(porto.$or[1].municipality.test('Porto Moniz'), false)
+        assert.equal(porto.$or[1].municipality.test('Porto Santo'), false)
+
+        const braga = parishMunicipalityFilter('Braga')
+        assert.equal(braga.$or[1].municipality.test('Braga'), true)
+        assert.equal(braga.$or[1].municipality.test('Bragança'), false)
+
+        const injected = parishMunicipalityFilter('.*')
+        assert.equal(injected.$or[1].municipality.test('Porto'), false)
+        assert.equal(injected.$or[1].municipality.test('.*'), true)
+
+        const re = exactNameRegex('fundao')
+        assert.equal(re.test('Fundão'), true)
+        assert.equal(re.test('FUNDÃO'), true)
         assert.equal(foldName('Águeda'), 'agueda')
         assert.equal(foldName('Guimarães  '), foldName('Guimarães'))
         assert.equal(foldName('Oliveira do Castelo (Guimarães  )'), foldName('Oliveira do Castelo (Guimarães)'))

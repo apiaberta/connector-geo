@@ -16,7 +16,7 @@ import {
 } from '../config.js'
 import { foldName } from '../dicofre.js'
 import { Address, Locality, OsmAddress, POSTAL_SYNC_ID, PostalSyncState, Street } from './models.js'
-import { parseAtomFeed } from './parse-atom.js'
+import { isXmlPayload, parseAtomFeed } from './parse-atom.js'
 import { parseBnmGml } from './parse-bnm.js'
 import { parseOsmXml } from './parse-osm.js'
 import { osmFormatFromUrl, parseOsmPbf } from './parse-osm-pbf.js'
@@ -43,6 +43,45 @@ async function fetchResponse(url, { fetchImpl = fetch, timeoutMs = SYNC_FETCH_TI
         throw new Error(`HTTP ${res?.status || 0} for ${url}`)
     }
     return res
+}
+
+function responseStatus(res) {
+    if (res == null) return 0
+    if (typeof res.status === 'number' && Number.isFinite(res.status)) return res.status
+    if (res.ok === false) return 0
+    return 200
+}
+
+function responseContentType(res) {
+    const headers = res?.headers
+    if (!headers) return ''
+    if (typeof headers.get === 'function') return String(headers.get('content-type') || '')
+    return String(headers['content-type'] || headers['Content-Type'] || '')
+}
+
+export function isBnmSourceUnavailable(err) {
+    if (!err) return false
+    if (err.code === 'INE_BNM_UNAVAILABLE') return true
+    const msg = String(err.message || err)
+    if (/INE BNM source unavailable/i.test(msg)) return true
+    if (/^HTTP \d{3}\b/.test(msg)) return true
+    if (/incorrect syntax/i.test(msg)) return true
+    return false
+}
+
+async function fetchAtomXml(url, { fetchImpl = fetch, timeoutMs = SYNC_FETCH_TIMEOUT_MS } = {}) {
+    const res = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) })
+    const status = responseStatus(res)
+    if (status !== 200) {
+        throw new Error(`HTTP ${status} for ${url}`)
+    }
+    const xml = await responseText(res)
+    if (!isXmlPayload(xml, responseContentType(res))) {
+        const err = new Error('INE BNM source unavailable')
+        err.code = 'INE_BNM_UNAVAILABLE'
+        throw err
+    }
+    return xml
 }
 
 async function responseText(res) {
@@ -354,8 +393,7 @@ async function collectAtomDownloads(startUrl, { fetchImpl, timeoutMs, maxFeeds =
         const url = queue.shift()
         if (!url || seen.has(url)) continue
         seen.add(url)
-        const res = await fetchResponse(url, { fetchImpl, timeoutMs })
-        const xml = await responseText(res)
+        const xml = await fetchAtomXml(url, { fetchImpl, timeoutMs })
         const parsed = await parseAtomFeed(xml)
         for (const feed of parsed.feeds) {
             if (!seen.has(feed)) queue.push(feed)
@@ -393,7 +431,9 @@ export async function syncBnm({
             { attempts: 3, delayMs: retryDelayMs }
         )
         if (!downloads.length) {
-            throw new Error('BNM ATOM returned no GML/ZIP downloads (service may be down)')
+            const err = new Error('INE BNM source unavailable')
+            err.code = 'INE_BNM_UNAVAILABLE'
+            throw err
         }
         let addressCount = 0
         let withPostcode = 0
@@ -452,6 +492,16 @@ export async function syncBnm({
         logger?.info?.({ addressCount, withPostcode, files: downloads.length }, 'BNM sync complete')
         return { kind: 'bnm', addressCount, withPostcode, files: downloads.length }
     } catch (err) {
+        if (isBnmSourceUnavailable(err)) {
+            console.warn('[postal] INE BNM source unavailable')
+            logger?.warn?.({ err: String(err.message || err) }, 'INE BNM source unavailable')
+            await SyncStateModel.updateOne(
+                { _id: POSTAL_SYNC_ID },
+                { $set: { bnm_error: 'source unavailable' } },
+                { upsert: true }
+            )
+            return { kind: 'bnm', skipped: true, reason: 'source unavailable' }
+        }
         await SyncStateModel.updateOne(
             { _id: POSTAL_SYNC_ID },
             { $set: { bnm_error: String(err.message || err).slice(0, 2000) } },

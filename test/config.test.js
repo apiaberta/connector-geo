@@ -34,4 +34,11 @@ describe('config', () => {
         const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
         assert.equal(pkg.scripts.sync, 'node src/cli-sync.js')
     })
+
+    it('production PM2 config raises heap and enables postal ingest', () => {
+        const src = readFileSync(new URL('../ecosystem.config.cjs', import.meta.url), 'utf8')
+        assert.match(src, /max_memory_restart:\s*'900M'/)
+        assert.match(src, /NODE_OPTIONS:\s*'--max-old-space-size=768'/)
+        assert.match(src, /POSTAL_INGEST_ENABLED:\s*'true'/)
+    })
 })

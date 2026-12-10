@@ -3,6 +3,25 @@ import { attr, feedParser, localName } from './xml-stream.js'
 const ZIP_TYPE = /zip|gmz|gml\+xml|octet-stream|\.zip|\.gml|\.gmz/i
 const ATOM_TYPE = /atom\+xml|application\/atom/i
 const PREFERRED_CRS = /4258|4326|wgs84|etrs89(?!.*tm06)/i
+const HTML_HEAD = /^\s*(<!doctype\s+html\b|<html[\s>])/i
+const XML_PROLOG = /^\s*<\?xml\b/i
+const XML_ROOT = /^\s*<(feed|atom:feed|entry|atom:entry)\b/i
+
+/**
+ * True when the HTTP payload is XML/ATOM, not an HTML maintenance page or empty body.
+ * Explicit HTML content-type or a `<!doctype html>` / `<html>` body is rejected.
+ */
+export function isXmlPayload(body, contentType = '') {
+    const type = String(contentType || '').split(';')[0].trim().toLowerCase()
+    if (type && /\bhtml\b/.test(type) && !/\bxml\b/.test(type)) return false
+    const text = String(body || '').replace(/^\uFEFF/, '')
+    const head = text.slice(0, 512).trim()
+    if (!head) return false
+    if (HTML_HEAD.test(head)) return false
+    if (XML_PROLOG.test(head) || XML_ROOT.test(head)) return true
+    if (type && (/\bxml\b/.test(type) || /\batom\b/.test(type))) return true
+    return false
+}
 
 export function preferCrsLink(links) {
     const files = links.filter(l => !ATOM_TYPE.test(l.type || '') && ZIP_TYPE.test(l.type || l.href || ''))

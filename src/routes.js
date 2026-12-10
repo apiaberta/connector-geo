@@ -4,7 +4,7 @@ import { Parish as ParishModel } from './models/Parish.js'
 import { cache as defaultCache } from './cache.js'
 import { GEO_API_BASE, TTL } from './config.js'
 import { geojsonProjection, wantsGeoJSON } from './projections.js'
-import { escapeRegex, municipalityCode, parishMunicipalityFilter } from './dicofre.js'
+import { exactNameRegex, foldName, municipalityCode, parishMunicipalityFilter } from './dicofre.js'
 
 const PARISH_LIST_PROJECTION = {
     _id: 0,
@@ -93,7 +93,7 @@ export function createRoutes({
                 if (cached) return cached
             }
 
-            const filter = district ? { district: new RegExp(district, 'i') } : {}
+            const filter = district ? { district: exactNameRegex(district) } : {}
             const skip = (pageN - 1) * limitN
             const [docs, total] = await Promise.all([
                 Municipality.find(filter, geojsonProjection(includeGeoJSON))
@@ -141,7 +141,8 @@ export function createRoutes({
             const code = municipalityCode(muni.codigoine)
             const filter = {
                 $or: [
-                    { municipality: new RegExp(`^${escapeRegex(muni.name)}$`, 'i') },
+                    { municipality_norm: foldName(muni.name) },
+                    { municipality: exactNameRegex(muni.name) },
                     ...(code ? [{ municipality_code: code }] : [])
                 ]
             }
