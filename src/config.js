@@ -24,6 +24,15 @@ export const SYNC_CONCURRENCY = positiveInt(process.env.SYNC_CONCURRENCY, 2)
 export const SYNC_FETCH_TIMEOUT_MS = positiveInt(process.env.SYNC_FETCH_TIMEOUT_MS, 60_000)
 export const SYNC_PARISH_BATCH = positiveInt(process.env.SYNC_PARISH_BATCH, 200)
 
+// Postal / streets ingest (INE BNM + OSM). Monthly, off the daily CAOP slot.
+export const POSTAL_SYNC_CRON = process.env.POSTAL_SYNC_CRON || '20 5 1 * *'
+export const POSTAL_BNM_ATOM_URL = process.env.POSTAL_BNM_ATOM_URL
+    || 'http://inspire.ine.pt/AD/atom/downloadservice.xml'
+export const POSTAL_OSM_URL = process.env.POSTAL_OSM_URL
+    || 'https://download.geofabrik.de/europe/portugal-latest.osm.bz2'
+export const POSTAL_BATCH = positiveInt(process.env.POSTAL_BATCH, 500)
+export const POSTAL_TMP_DIR = process.env.POSTAL_TMP_DIR || '/tmp/connector-geo-postal'
+
 export const CACHE_MAX_ENTRIES = positiveInt(process.env.CACHE_MAX_ENTRIES, 250)
 export const CACHE_MAX_BYTES = positiveInt(process.env.CACHE_MAX_BYTES, 1_048_576)
 export const CACHE_MAX_VALUE_BYTES = positiveInt(process.env.CACHE_MAX_VALUE_BYTES, 64 * 1024)

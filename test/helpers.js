@@ -1,4 +1,5 @@
 import { assertSafeMongoUri } from '../src/config.js'
+import { haversineMeters } from '../src/postal/normalize.js'
 
 process.env.NODE_ENV = process.env.NODE_ENV || 'test'
 assertSafeMongoUri(process.env.MONGO_URI || 'mongodb://localhost:27017/apiaberta-geo-test')
@@ -15,6 +16,10 @@ function valueMatches(docVal, spec) {
     return docVal === spec
 }
 
+function isNearFilter(spec) {
+    return spec && typeof spec === 'object' && (spec.$near || spec.$nearSphere)
+}
+
 function matches(doc, filter) {
     if (!filter || Object.keys(filter).length === 0) return true
     if (Array.isArray(filter.$or)) {
@@ -22,9 +27,27 @@ function matches(doc, filter) {
     }
     for (const [key, spec] of Object.entries(filter)) {
         if (key === '$or') continue
+        if (key === 'location' && isNearFilter(spec)) continue
         if (!valueMatches(doc[key], spec)) return false
     }
     return true
+}
+
+function nearRows(rows, filter) {
+    const near = filter?.location?.$near || filter?.location?.$nearSphere
+    if (!near) return rows
+    const coords = near.$geometry?.coordinates
+    const max = near.$maxDistance
+    if (!coords) return rows
+    return rows
+        .map(doc => {
+            const c = doc.location?.coordinates
+            const distance = c ? haversineMeters(coords[0], coords[1], c[0], c[1]) : Number.POSITIVE_INFINITY
+            return { doc, distance }
+        })
+        .filter(row => max == null || row.distance <= max)
+        .sort((a, b) => a.distance - b.distance)
+        .map(row => row.doc)
 }
 
 function project(doc, projection) {
@@ -85,29 +108,47 @@ export function createMemoryModel(docs = []) {
         projections: [],
         find(filter = {}, projection) {
             model.projections.push(projection)
-            const rows = store.filter(d => matches(d, filter)).map(d => project(d, projection))
+            const rows = nearRows(
+                store.filter(d => matches(d, filter)),
+                filter
+            ).map(d => project(d, projection))
             return query(rows)
         },
         findOne(filter = {}, projection) {
             model.projections.push(projection)
-            const rows = store.filter(d => matches(d, filter)).map(d => project(d, projection))
+            const rows = nearRows(
+                store.filter(d => matches(d, filter)),
+                filter
+            ).map(d => project(d, projection))
             return query(rows, { one: true })
         },
         countDocuments(filter = {}) {
             return Promise.resolve(store.filter(d => matches(d, filter)).length)
         },
+        estimatedDocumentCount() {
+            return Promise.resolve(store.length)
+        },
         distinct(field) {
             return Promise.resolve([...new Set(store.map(d => d[field]).filter(v => v != null && v !== ''))])
         },
         async updateOne(filter, update, options = {}) {
-            const $set = update?.$set || update || {}
+            const hasInc = update && Object.prototype.hasOwnProperty.call(update, '$inc')
+            const $set = update?.$set || (!hasInc ? (update || {}) : {})
+            const $inc = update?.$inc || {}
+            const apply = (doc) => {
+                const next = { ...doc, ...$set }
+                for (const [key, n] of Object.entries($inc)) {
+                    next[key] = (Number(next[key]) || 0) + n
+                }
+                return next
+            }
             const idx = store.findIndex(d => matches(d, filter))
             if (idx >= 0) {
-                store[idx] = { ...store[idx], ...$set }
+                store[idx] = apply(store[idx])
                 return { acknowledged: true, modifiedCount: 1, upsertedCount: 0 }
             }
             if (options.upsert) {
-                store.push({ ...filter, ...$set })
+                store.push(apply({ ...filter }))
                 return { acknowledged: true, modifiedCount: 0, upsertedCount: 1 }
             }
             return { acknowledged: true, modifiedCount: 0, upsertedCount: 0 }
