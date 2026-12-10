@@ -86,6 +86,7 @@ Tests (`npm test`) use in-memory stubs. They never connect to MongoDB. `NODE_ENV
 - **Cron:** `45 4 * * *` `Europe/Lisbon` (override with `SYNC_CRON` / `SYNC_TZ`). Moved off `03:30` so it does not run with `connector-gtfs`.
 - **Incremental:** documents with `synced_at` newer than `SYNC_REFRESH_DAYS` (default 7) are skipped. CAOP polygons change rarely; this avoids re-parsing hundreds of KiB–MiB GeoJSON blobs every night.
 - **Startup:** skipped when data is newer than `SYNC_STARTUP_MAX_AGE_HOURS` (default 24). Set `SYNC_ON_STARTUP=1` to force, `0` to never.
+- **One-shot:** `npm run sync` connects, runs `runSync()`, disconnects and exits. Uses the existing `.env` (no extra variables). Does not start the HTTP server or wait for cron.
 - **Full refresh:** `SYNC_FULL=1` (or `runSync({ full: true })`) refetches geometry.
 - Districts are fetched **one at a time** from `/distrito/{name}`. The connector **never** calls `GET /distritos` or `GET /distritos/municipios` (~17 MiB JSON dumps). Names come from a CAOP catalog of 29 districts/islands plus rows already in Mongo.
 - Municipalities: `GET /municipios` (name list, ~4 KiB) then `/municipio/{name}` with concurrency `SYNC_CONCURRENCY` (default 2). Upserts use `updateOne` (no `new: true` round-trip of the stored GeoJSON).

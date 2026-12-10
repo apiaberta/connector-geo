@@ -1,4 +1,5 @@
 import { describe, it } from 'node:test'
+import { readFileSync } from 'node:fs'
 import './helpers.js'
 import assert from 'node:assert/strict'
 import {
@@ -27,5 +28,10 @@ describe('config', () => {
             /Refusing non-local MONGO_URI/
         )
         assert.doesNotThrow(() => assertSafeMongoUri('mongodb://prod.example:27017/apiaberta-geo', 'production'))
+    })
+
+    it('exposes npm run sync as a one-shot CLI', () => {
+        const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+        assert.equal(pkg.scripts.sync, 'node src/cli-sync.js')
     })
 })
