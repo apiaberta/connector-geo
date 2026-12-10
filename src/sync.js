@@ -41,9 +41,9 @@ export function extractCoords(geojson) {
     return { lat: null, lng: null }
 }
 
-export function parseParishEntry(entry, syncedAt) {
+export function parseParishEntry(entry, syncedAt, knownMunicipalities = []) {
     if (typeof entry === 'string') {
-        const split = splitParishLabel(entry)
+        const split = splitParishLabel(entry, knownMunicipalities)
         if (!split) return null
         return {
             name: split.name,
@@ -56,7 +56,7 @@ export function parseParishEntry(entry, syncedAt) {
     if (!entry || typeof entry !== 'object') return null
     const name = entry.freguesia || entry.Freguesia || entry.name || null
     if (!name) return null
-    const split = splitParishLabel(name)
+    const split = splitParishLabel(name, knownMunicipalities)
     const dicofre = codesFromDicofre(
         entry.dtmnfr || entry.codigoine || entry.Dicofre || entry.dicofre
     )
@@ -90,16 +90,45 @@ export function linkParishToMunicipality(doc, municipalitiesByName, municipaliti
     return doc
 }
 
+function capCaopPageUrl(href, limit) {
+    const parsed = new URL(href)
+    parsed.searchParams.set('limit', String(limit))
+    parsed.searchParams.set('skipGeometry', 'true')
+    if (!parsed.searchParams.has('f')) parsed.searchParams.set('f', 'json')
+    return parsed.toString()
+}
+
+function caopNextPageUrl(data, currentUrl, fetchedThisPage, limit) {
+    const next = (data?.links || []).find(l => l && l.rel === 'next' && l.href)
+    if (next?.href) return capCaopPageUrl(next.href, limit)
+    if (!fetchedThisPage) return null
+    let parsed
+    try {
+        parsed = new URL(currentUrl)
+    } catch {
+        return null
+    }
+    const offset = Number(parsed.searchParams.get('offset') || 0)
+    const requested = Number(parsed.searchParams.get('limit') || fetchedThisPage)
+    const nextOffset = offset + fetchedThisPage
+    const matched = data?.numberMatched
+    if (matched != null && nextOffset >= Number(matched)) return null
+    if (fetchedThisPage < requested && !(matched != null && nextOffset < Number(matched))) return null
+    parsed.searchParams.set('offset', String(nextOffset))
+    return capCaopPageUrl(parsed.toString(), limit)
+}
+
 export async function fetchCaopParishes(get, {
     caopBase = CAOP_API_BASE,
     pageSize = CAOP_PAGE_SIZE,
     now = new Date()
 } = {}) {
     const docs = []
-    let offset = 0
-    const limit = pageSize
-    while (true) {
-        const url = `${caopBase}/collections/freguesias/items?f=json&limit=${limit}&offset=${offset}&skipGeometry=true`
+    const limit = Math.min(Math.max(1, pageSize), 100)
+    let url = `${caopBase}/collections/freguesias/items?f=json&limit=${limit}&offset=0&skipGeometry=true`
+    let pages = 0
+    while (url && pages < 200) {
+        pages++
         const data = await get(url)
         const features = Array.isArray(data?.features) ? data.features : []
         for (const feature of features) {
@@ -107,9 +136,8 @@ export async function fetchCaopParishes(get, {
             const parsed = parseParishEntry({ ...props, source: 'dgt-caop2025' }, now)
             if (parsed) docs.push(parsed)
         }
-        if (features.length < limit) break
-        offset += features.length
-        if (offset > 20_000) break
+        url = caopNextPageUrl(data, url, features.length, limit)
+        if (docs.length > 20_000) break
     }
     return docs
 }
@@ -354,9 +382,10 @@ export async function syncParishes(overrides = {}) {
         console.error('[sync] CAOP 2025 parishes failed:', err.message)
     }
 
+    const knownNames = municipalities.map(row => row.name).filter(Boolean)
     const data = await get(`${geoBase}/freguesias?json=1`)
     const entries = Array.isArray(data) ? data : []
-    const geoapiDocs = entries.map(p => parseParishEntry(p, now)).filter(Boolean)
+    const geoapiDocs = entries.map(p => parseParishEntry(p, now, knownNames)).filter(Boolean)
 
     const seen = new Set()
     const docs = []
@@ -382,8 +411,20 @@ export async function syncParishes(overrides = {}) {
 
     let removedLegacy = 0
     if (typeof Par.deleteMany === 'function') {
-        const result = await Par.deleteMany({ municipality: null })
-        removedLegacy = result?.deletedCount || 0
+        const replacedNames = []
+        for (const doc of docs) {
+            if (doc.name) replacedNames.push(doc.name)
+            if (doc.name && doc.municipality) {
+                replacedNames.push(`${doc.name} (${doc.municipality})`)
+            }
+        }
+        if (replacedNames.length) {
+            const result = await Par.deleteMany({
+                municipality: null,
+                name: { $in: replacedNames }
+            })
+            removedLegacy = result?.deletedCount || 0
+        }
     }
 
     console.log(`[sync] Parishes: ${upserted} upserted, ${removedLegacy} legacy unlinked rows removed`)
@@ -424,10 +465,15 @@ export async function shouldSyncOnStartup(overrides = {}) {
     if (force === '1' || force === 'true') return true
     if (force === '0' || force === 'false') return false
 
-    const { District: Dist, now } = deps(overrides)
-    const last = await Dist.findOne({}, { synced_at: 1 }).sort({ synced_at: -1 }).lean()
-    if (!last?.synced_at) return true
+    const { District: Dist, Municipality: Muni, Parish: Par, now } = deps(overrides)
+    const rows = await Promise.all([
+        Dist.findOne({}, { synced_at: 1 }).sort({ synced_at: -1 }).lean(),
+        Muni.findOne({}, { synced_at: 1 }).sort({ synced_at: -1 }).lean(),
+        Par.findOne({}, { synced_at: 1 }).sort({ synced_at: -1 }).lean()
+    ])
+    const stamps = rows.map(row => row?.synced_at).filter(Boolean)
+    if (!stamps.length) return true
+    const newest = Math.max(...stamps.map(value => new Date(value).getTime()).filter(Number.isFinite))
     const maxAgeMs = (overrides.startupMaxAgeHours ?? SYNC_STARTUP_MAX_AGE_HOURS) * 3600 * 1000
-    const age = now.getTime() - new Date(last.synced_at).getTime()
-    return age >= maxAgeMs
+    return now.getTime() - newest >= maxAgeMs
 }

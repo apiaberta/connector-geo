@@ -13,7 +13,7 @@ export const PORT = parseInt(process.env.PORT || '3009', 10)
 export const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/apiaberta-geo'
 export const GEO_API_BASE = (process.env.GEO_API_BASE || 'https://geoapi.pt').replace(/\/$/, '')
 export const CAOP_API_BASE = (process.env.CAOP_API_BASE || 'https://ogcapi.dgterritorio.gov.pt').replace(/\/$/, '')
-export const CAOP_PAGE_SIZE = positiveInt(process.env.CAOP_PAGE_SIZE, 500)
+export const CAOP_PAGE_SIZE = positiveInt(process.env.CAOP_PAGE_SIZE, 100)
 
 // 04:45 Europe/Lisbon — after connector-base (03:00) and connector-gtfs (03:30).
 export const SYNC_CRON = process.env.SYNC_CRON || '45 4 * * *'

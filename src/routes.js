@@ -33,12 +33,21 @@ export function createRoutes({
                 Municipality.countDocuments(),
                 Parish.countDocuments()
             ])
-            const lastDistrict = await District.findOne({}, { synced_at: 1 }).sort({ synced_at: -1 }).lean()
+            const [lastDistrict, lastMunicipality, lastParish] = await Promise.all([
+                District.findOne({}, { synced_at: 1 }).sort({ synced_at: -1 }).lean(),
+                Municipality.findOne({}, { synced_at: 1 }).sort({ synced_at: -1 }).lean(),
+                Parish.findOne({}, { synced_at: 1 }).sort({ synced_at: -1 }).lean()
+            ])
+            const stamps = [lastDistrict, lastMunicipality, lastParish]
+                .map(row => row?.synced_at)
+                .filter(Boolean)
+                .map(value => new Date(value).getTime())
+                .filter(Number.isFinite)
             return {
                 districts,
                 municipalities,
                 parishes,
-                last_sync: lastDistrict?.synced_at || null
+                last_sync: stamps.length ? new Date(Math.max(...stamps)) : null
             }
         })
 

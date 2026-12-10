@@ -31,6 +31,23 @@ describe('dicofre', () => {
         )
     })
 
+    it('splits Lagoa (Açores) vs Lagoa (Algarve) with nested parentheses', () => {
+        const known = ['Lagoa (Açores)', 'Lagoa']
+        assert.deepEqual(splitParishLabel('Cabouco (Lagoa (Açores))', known), {
+            name: 'Cabouco',
+            municipality: 'Lagoa (Açores)'
+        })
+        assert.deepEqual(splitParishLabel('Parchal (Lagoa)', known), {
+            name: 'Parchal',
+            municipality: 'Lagoa'
+        })
+        assert.equal(splitParishLabel('Cabouco (Lagoa (Açores))').municipality, 'Lagoa (Açores)')
+        assert.equal(
+            splitParishLabel('União das freguesias de Abrantes (São Vicente e São João) e Alferrarede (Abrantes)').municipality,
+            'Abrantes'
+        )
+    })
+
     it('builds parish list filters from name or INE code', () => {
         assert.deepEqual(parishMunicipalityFilter('0504'), { municipality_code: '0504' })
         assert.deepEqual(parishMunicipalityFilter('05'), { district_code: '05' })

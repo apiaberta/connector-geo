@@ -52,15 +52,48 @@ export function escapeRegex(value) {
 }
 
 /**
- * geoapi.pt GET /freguesias is an array of "Parish (Municipality)" strings.
- * Take the last parenthetical group as the municipality.
+ * geoapi.pt GET /freguesias is "Parish (Municipality)". Municipality names can
+ * themselves contain parentheses ("Cabouco (Lagoa (Açores))"). Prefer the
+ * longest known municipality suffix; otherwise split on the last balanced pair.
  */
-export function splitParishLabel(raw) {
+export function splitParishLabel(raw, knownMunicipalities = []) {
     const text = String(raw || '').trim()
     if (!text) return null
-    const match = text.match(/^(.*)\s+\(([^()]+)\)\s*$/)
-    if (!match) return { name: text, municipality: null }
-    return { name: match[1].trim(), municipality: match[2].trim() }
+
+    const known = [...new Set((knownMunicipalities || []).filter(Boolean))]
+        .sort((a, b) => b.length - a.length)
+    const folded = foldName(text)
+    for (const name of known) {
+        const foldedSuffix = foldName(` (${name})`)
+        if (!folded.endsWith(foldedSuffix)) continue
+        const re = new RegExp(`\\s+\\(${escapeRegex(name)}\\)\\s*$`, 'i')
+        const match = text.match(re)
+        if (match) {
+            return { name: text.slice(0, match.index).trim(), municipality: name }
+        }
+    }
+
+    return splitBalancedParishLabel(text)
+}
+
+export function splitBalancedParishLabel(text) {
+    const value = String(text || '').trim()
+    if (!value.endsWith(')')) return { name: value, municipality: null }
+    let depth = 0
+    for (let i = value.length - 1; i >= 0; i--) {
+        const ch = value[i]
+        if (ch === ')') depth++
+        else if (ch === '(') {
+            depth--
+            if (depth === 0) {
+                const name = value.slice(0, i).trim()
+                const municipality = value.slice(i + 1, value.length - 1).trim()
+                if (!name || !municipality) return { name: value, municipality: null }
+                return { name, municipality }
+            }
+        }
+    }
+    return { name: value, municipality: null }
 }
 
 export function parishMunicipalityFilter(municipality) {

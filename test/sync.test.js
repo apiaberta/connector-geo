@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { DISTRICT_CATALOG } from '../src/districts.js'
 import {
     extractCoords,
+    fetchCaopParishes,
     isFresh,
     mapLimit,
     parseParishEntry,
@@ -43,6 +44,12 @@ describe('sync helpers', () => {
         )
         assert.equal(union.name, 'União das freguesias de Abrantes (São Vicente e São João) e Alferrarede')
         assert.equal(union.municipality, 'Abrantes')
+        const azores = parseParishEntry('Cabouco (Lagoa (Açores))', at, ['Lagoa (Açores)', 'Lagoa'])
+        assert.equal(azores.name, 'Cabouco')
+        assert.equal(azores.municipality, 'Lagoa (Açores)')
+        const algarve = parseParishEntry('Parchal (Lagoa)', at, ['Lagoa (Açores)', 'Lagoa'])
+        assert.equal(algarve.name, 'Parchal')
+        assert.equal(algarve.municipality, 'Lagoa')
         const obj = parseParishEntry({
             Freguesia: 'Sé',
             Municipio: 'Faro',
@@ -263,12 +270,98 @@ describe('syncParishes', () => {
         assert.equal(Parish.store.some(p => p.municipality == null), false)
         assert.ok(urls.every(u => !/geometry(?!.*skip)/i.test(u) || /skipGeometry=true/.test(u)))
     })
+
+    it('keeps Lagoa (Açores) parishes and does not delete unreplaced unlinked rows', async () => {
+        const Parish = createMemoryModel([
+            { name: 'Cabouco (Lagoa (Açores))', municipality: null, district: null },
+            { name: 'Ghost Parish', municipality: null, district: null }
+        ])
+        const Municipality = createMemoryModel([
+            { name: 'Lagoa (Açores)', slug: 'lagoa-acores', codigoine: '4201', district: 'Ilha de São Miguel' },
+            { name: 'Lagoa', slug: 'lagoa', codigoine: '0806', district: 'Faro' }
+        ])
+        const r = await syncParishes({
+            Parish,
+            Municipality,
+            now: new Date('2026-12-10T00:00:00Z'),
+            parishBatch: 50,
+            fetchJSON: async (url) => {
+                if (url.includes('/collections/freguesias/items')) return { features: [] }
+                if (url.includes('/freguesias')) {
+                    return ['Cabouco (Lagoa (Açores))', 'Parchal (Lagoa)']
+                }
+                throw new Error(`unexpected ${url}`)
+            }
+        })
+        const cabouco = Parish.store.find(p => p.name === 'Cabouco')
+        assert.ok(cabouco)
+        assert.equal(cabouco.municipality, 'Lagoa (Açores)')
+        assert.equal(cabouco.municipality_code, '4201')
+        assert.equal(cabouco.district, 'Ilha de São Miguel')
+        const parchal = Parish.store.find(p => p.name === 'Parchal')
+        assert.ok(parchal)
+        assert.equal(parchal.municipality, 'Lagoa')
+        assert.equal(parchal.municipality_code, '0806')
+        assert.ok(Parish.store.find(p => p.name === 'Ghost Parish' && p.municipality == null))
+        assert.equal(r.removedLegacy, 1)
+        assert.equal(Parish.store.some(p => p.name === 'Cabouco (Lagoa (Açores))' && p.municipality == null), false)
+    })
+})
+
+describe('fetchCaopParishes', () => {
+    it('pages at 100 until numberMatched even if the API ignores a larger limit', async () => {
+        const urls = []
+        const fetchJSON = async (url) => {
+            urls.push(url)
+            const parsed = new URL(url, 'https://ogcapi.dgterritorio.gov.pt')
+            const offset = Number(parsed.searchParams.get('offset') || 0)
+            assert.equal(parsed.searchParams.get('limit'), '100')
+            assert.equal(parsed.searchParams.get('skipGeometry'), 'true')
+            if (offset === 0) {
+                return {
+                    numberMatched: 250,
+                    numberReturned: 100,
+                    features: Array.from({ length: 100 }, (_, i) => ({
+                        properties: { dtmnfr: `0504${String(i).padStart(2, '0')}`, freguesia: `P${i}`, municipio: 'Fundão' }
+                    })),
+                    links: [{ rel: 'next', href: 'https://ogcapi.dgterritorio.gov.pt/collections/freguesias/items?f=json&offset=100&limit=500&skipGeometry=true' }]
+                }
+            }
+            if (offset === 100) {
+                return {
+                    numberMatched: 250,
+                    numberReturned: 100,
+                    features: Array.from({ length: 100 }, (_, i) => ({
+                        properties: { dtmnfr: `0505${String(i).padStart(2, '0')}`, freguesia: `Q${i}`, municipio: 'Fundão' }
+                    })),
+                    links: [{ rel: 'next', href: 'https://ogcapi.dgterritorio.gov.pt/collections/freguesias/items?f=json&offset=200&limit=500&skipGeometry=true' }]
+                }
+            }
+            return {
+                numberMatched: 250,
+                numberReturned: 50,
+                features: Array.from({ length: 50 }, (_, i) => ({
+                    properties: { dtmnfr: `0506${String(i).padStart(2, '0')}`, freguesia: `R${i}`, municipio: 'Fundão' }
+                })),
+                links: []
+            }
+        }
+        const docs = await fetchCaopParishes(fetchJSON, { pageSize: 500, now: new Date('2026-12-10T00:00:00Z') })
+        assert.equal(docs.length, 250)
+        assert.equal(urls.length, 3)
+        assert.equal(docs[0].source, 'dgt-caop2025')
+    })
 })
 
 describe('shouldSyncOnStartup', () => {
     it('runs when the collection is empty', async () => {
         const District = createMemoryModel([])
-        assert.equal(await shouldSyncOnStartup({ District, now: new Date() }), true)
+        assert.equal(await shouldSyncOnStartup({
+            District,
+            Municipality: createMemoryModel([]),
+            Parish: createMemoryModel([]),
+            now: new Date()
+        }), true)
     })
 
     it('skips when last sync is within the max age', async () => {
@@ -278,9 +371,31 @@ describe('shouldSyncOnStartup', () => {
         ])
         assert.equal(await shouldSyncOnStartup({
             District,
+            Municipality: createMemoryModel([]),
+            Parish: createMemoryModel([]),
             now,
             startupMaxAgeHours: 24
         }), false)
+    })
+
+    it('runs when the newest collection sync is older than 24h', async () => {
+        const now = new Date('2026-12-10T12:00:00Z')
+        const District = createMemoryModel([
+            { codigoine: '11', name: 'Lisboa', synced_at: new Date('2026-12-05T04:45:00Z') }
+        ])
+        const Municipality = createMemoryModel([
+            { slug: 'lisboa', synced_at: new Date('2026-12-05T04:45:00Z') }
+        ])
+        const Parish = createMemoryModel([
+            { name: 'Marvila', synced_at: new Date('2026-12-05T04:45:00Z') }
+        ])
+        assert.equal(await shouldSyncOnStartup({
+            District,
+            Municipality,
+            Parish,
+            now,
+            startupMaxAgeHours: 24
+        }), true)
     })
 })
 

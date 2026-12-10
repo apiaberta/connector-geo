@@ -48,7 +48,8 @@ Tests (`npm test`) use in-memory stubs. They never connect to MongoDB. `NODE_ENV
 - **Full refresh:** `SYNC_FULL=1` (or `runSync({ full: true })`) refetches geometry.
 - Districts are fetched **one at a time** from `/distrito/{name}`. The connector **never** calls `GET /distritos` or `GET /distritos/municipios` (~17 MiB JSON dumps). Names come from a CAOP catalog of 29 districts/islands plus rows already in Mongo.
 - Municipalities: `GET /municipios` (name list, ~4 KiB) then `/municipio/{name}` with concurrency `SYNC_CONCURRENCY` (default 2). Upserts use `updateOne` (no `new: true` round-trip of the stored GeoJSON).
-- Parishes: DGT CAOP 2025 OGC API (`/collections/freguesias/items?skipGeometry=true`, paginated, no polygons) then `GET /freguesias` from geoapi.pt (~117 KiB of `"Parish (Municipality)"` strings, used for islands and as fallback). Municipality/district come from the DICOFRE code (`dtmnfr` / first 4 / first 2 digits) and from already-synced municipalities. Legacy rows with `municipality: null` are deleted after upsert. `bulkWrite` batches of `SYNC_PARISH_BATCH`.
+- Parishes: DGT CAOP 2025 OGC API (`/collections/freguesias/items?skipGeometry=true`, pages of 100, follows `rel=next` until `numberMatched`) then `GET /freguesias` from geoapi.pt (`"Parish (Municipality)"` strings, including nested names like `Cabouco (Lagoa (Açores))`). Municipality/district come from DICOFRE and the municipality list (longest-suffix match). After upsert, only **replaced** legacy rows with `municipality: null` are deleted. `bulkWrite` batches of `SYNC_PARISH_BATCH`.
+- **Startup:** if the newest `synced_at` (district / municipality / parish) is older than `SYNC_STARTUP_MAX_AGE_HOURS` (24), ingest runs on boot. Daily cron is `45 4 * * *` Europe/Lisbon. `/geo/meta` `last_sync` is the newest of those three (district geometry can stay 7 days; parishes refresh every run).
 
 ## Memory
 
