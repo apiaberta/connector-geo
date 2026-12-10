@@ -53,6 +53,37 @@ export function escapeRegex(value) {
     return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
+/** Base-letter classes so an anchored regex is accent-insensitive (Fundão ~= fundao). */
+const BASE_LETTER_CLASS = {
+    a: 'aáàâãäåāăą',
+    e: 'eéèêëēėęě',
+    i: 'iíìîïīįı',
+    o: 'oóòôõöøōő',
+    u: 'uúùûüūůű',
+    c: 'cçćč',
+    n: 'nñńň',
+    y: 'yýÿ'
+}
+
+/**
+ * Exact name match: case-insensitive, accent-insensitive, user input escaped.
+ * "Porto" does not match "Porto de Mós"; "fundao" matches "Fundão".
+ */
+export function exactNameRegex(value) {
+    const folded = foldName(value)
+    if (!folded) return /^$/
+    let pattern = ''
+    for (const ch of folded) {
+        if (ch === ' ') {
+            pattern += '\\s+'
+            continue
+        }
+        const group = BASE_LETTER_CLASS[ch]
+        pattern += group ? `[${group}]` : escapeRegex(ch)
+    }
+    return new RegExp(`^${pattern}$`, 'i')
+}
+
 /**
  * geoapi.pt GET /freguesias is "Parish (Municipality)". Municipality names can
  * themselves contain parentheses ("Cabouco (Lagoa (Açores))"). Prefer the
@@ -173,5 +204,11 @@ export function parishMunicipalityFilter(municipality) {
         if (digits.length <= 4) return { municipality_code: municipalityCode(digits) }
         return { codigoine: parishCode(digits) }
     }
-    return { municipality: new RegExp(escapeRegex(raw), 'i') }
+    const folded = foldName(raw)
+    return {
+        $or: [
+            { municipality_norm: folded },
+            { municipality: exactNameRegex(raw) }
+        ]
+    }
 }

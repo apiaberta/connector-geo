@@ -4,6 +4,7 @@ import { buildApp } from '../src/app.js'
 import { createRoutes } from '../src/routes.js'
 import { createCache } from '../src/cache.js'
 import { VERSION } from '../src/config.js'
+import { foldName } from '../src/dicofre.js'
 import { createMemoryModel, hugeGeoJSON } from './helpers.js'
 
 function sampleDistrict() {
@@ -188,6 +189,80 @@ describe('HTTP routes', () => {
         assert.equal(nested.statusCode, 200)
         assert.equal(nested.json().count, 1)
         assert.equal(nested.json().data[0].name, 'Capote')
+
+        const folded = await ctx.app.inject({ method: 'GET', url: '/geo/parishes?municipality=fundao' })
+        assert.equal(folded.json().count, 1)
+        assert.equal(folded.json().data[0].municipality, 'Fundão')
+    })
+
+    it('GET /geo/parishes municipality=Porto is exact (not Porto de Mós / Vila do Porto)', async () => {
+        const portoParishes = [
+            'Aldoar, Foz do Douro e Nevogilde',
+            'Bonfim',
+            'Campanhã',
+            'Cedofeita, Santo Ildefonso, Sé, Miragaia, São Nicolau e Vitória',
+            'Lordelo do Ouro e Massarelos',
+            'Paranhos',
+            'Ramalde'
+        ]
+        function row(name, municipality, extra = {}) {
+            return {
+                name,
+                municipality,
+                municipality_norm: foldName(municipality),
+                district: extra.district || municipality,
+                municipality_code: extra.municipality_code,
+                district_code: extra.district_code
+            }
+        }
+        if (ctx.app) await ctx.app.close()
+        ctx = await makeApp({
+            Parish: createMemoryModel([
+                ...portoParishes.map(name => row(name, 'Porto', { municipality_code: '1312', district: 'Porto', district_code: '13' })),
+                row('Alvados e Alcaria', 'Porto de Mós', { municipality_code: '1015', district: 'Leiria' }),
+                row('Vila do Porto', 'Vila do Porto', { municipality_code: '0704', district: 'Açores' }),
+                row('Porto Moniz', 'Porto Moniz', { municipality_code: '3106', district: 'Madeira' }),
+                row('Porto Santo', 'Porto Santo', { municipality_code: '3002', district: 'Madeira' }),
+                row('São Vicente', 'Braga', { municipality_code: '0303', district: 'Braga', district_code: '03' }),
+                row('Sé', 'Bragança', { municipality_code: '0402', district: 'Bragança', district_code: '04' }),
+                row('Capote', 'Fundão', { municipality_code: '0504', district: 'Castelo Branco' })
+            ])
+        })
+
+        const porto = await ctx.app.inject({ method: 'GET', url: '/geo/parishes?municipality=Porto' })
+        assert.equal(porto.statusCode, 200)
+        assert.equal(porto.json().count, 7)
+        assert.ok(porto.json().data.every(p => p.municipality === 'Porto'))
+        assert.equal(porto.json().data.some(p => /Porto de Mós|Vila do Porto|Porto Moniz|Porto Santo/.test(p.municipality)), false)
+
+        const braga = await ctx.app.inject({ method: 'GET', url: '/geo/parishes?municipality=Braga' })
+        assert.equal(braga.json().count, 1)
+        assert.equal(braga.json().data[0].municipality, 'Braga')
+        assert.equal(braga.json().data.some(p => p.municipality === 'Bragança'), false)
+
+        const fundao = await ctx.app.inject({ method: 'GET', url: '/geo/parishes?municipality=fundao' })
+        assert.equal(fundao.json().count, 1)
+        assert.equal(fundao.json().data[0].municipality, 'Fundão')
+    })
+
+    it('GET /geo/municipalities?district=Braga does not include Bragança', async () => {
+        if (ctx.app) await ctx.app.close()
+        ctx = await makeApp({
+            Municipality: createMemoryModel([
+                { ...sampleMunicipality(), name: 'Braga', slug: 'braga', district: 'Braga', codigoine: '0303' },
+                { name: 'Amares', slug: 'amares', district: 'Braga', codigoine: '0301' },
+                { name: 'Bragança', slug: 'braganca', district: 'Bragança', codigoine: '0402' },
+                { name: 'Porto', slug: 'porto', district: 'Porto', codigoine: '1312' }
+            ])
+        })
+        const braga = await ctx.app.inject({ method: 'GET', url: '/geo/municipalities?district=Braga' })
+        assert.equal(braga.statusCode, 200)
+        assert.equal(braga.json().total, 2)
+        assert.ok(braga.json().data.every(m => m.district === 'Braga'))
+        assert.equal(braga.json().data.some(m => m.name === 'Bragança'), false)
+
+        const injected = await ctx.app.inject({ method: 'GET', url: '/geo/municipalities?district=.*' })
+        assert.equal(injected.json().total, 0)
     })
 
     it('GET /geo/meta does not load geojson', async () => {

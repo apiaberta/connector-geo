@@ -9,6 +9,8 @@ import { tmpdir } from 'node:os'
 import {
     ingestBnmGml,
     ingestOsmXml,
+    isBnmSourceUnavailable,
+    runPostalSync,
     shouldSyncPostalOnStartup,
     syncBnm,
     syncOsm,
@@ -203,6 +205,89 @@ describe('postal ingest', () => {
         })
         assert.equal(hits, 2)
         assert.equal(await readFile(r.path, 'utf8'), 'hello world')
+    })
+
+    it('skips INE when ATOM is an HTML maintenance page and keeps previous BNM data', async () => {
+        const m = models()
+        m.AddressModel.store.push({
+            id: 'PTCONT.0504.old',
+            street: 'Rua Velha',
+            source: 'ine-bnm',
+            generation: 'old'
+        })
+        const html = '<!doctype html><html><body>Site em manutenção</body></html>'
+        const fetchImpl = async () => ({
+            ok: true,
+            status: 200,
+            headers: { get: () => 'text/html; charset=utf-8' },
+            async text() { return html }
+        })
+        const r = await syncBnm({
+            ...m,
+            fetchImpl,
+            atomUrl: 'http://inspire.ine.pt/AD/atom/downloadservice.xml',
+            now: new Date('2026-12-10T00:00:00Z'),
+            retryDelayMs: 0
+        })
+        assert.equal(r.skipped, true)
+        assert.equal(r.reason, 'source unavailable')
+        assert.equal(m.AddressModel.store.length, 1)
+        assert.equal(m.AddressModel.store[0].id, 'PTCONT.0504.old')
+        assert.equal(m.SyncStateModel.store[0].bnm_error, 'source unavailable')
+        assert.equal(isBnmSourceUnavailable({ code: 'INE_BNM_UNAVAILABLE' }), true)
+    })
+
+    it('skips INE on persistent HTTP 500 empty ATOM without deleting previous data', async () => {
+        const m = models()
+        m.AddressModel.store.push({
+            id: 'keep-me',
+            source: 'ine-bnm',
+            generation: 'old'
+        })
+        const fetchImpl = async () => ({
+            ok: false,
+            status: 500,
+            headers: { get: () => '' },
+            async text() { return '' }
+        })
+        const r = await syncBnm({
+            ...m,
+            fetchImpl,
+            atomUrl: 'http://inspire.ine.pt/AD/atom/downloadservice.xml',
+            now: new Date('2026-12-10T00:00:00Z'),
+            retryDelayMs: 0
+        })
+        assert.equal(r.skipped, true)
+        assert.equal(m.AddressModel.store.some(d => d.id === 'keep-me'), true)
+        assert.equal(m.SyncStateModel.store[0].bnm_error, 'source unavailable')
+    })
+
+    it('continues OSM ingest when INE BNM is unavailable', async () => {
+        const m = models()
+        m.AddressModel.store.push({
+            id: 'keep-bnm',
+            source: 'ine-bnm',
+            generation: 'old'
+        })
+        const osmXml = readFileSync(join(FIXTURES, 'osm-pt.xml'), 'utf8')
+        const fetchImpl = async () => ({
+            ok: true,
+            status: 200,
+            headers: { get: () => 'text/html' },
+            async text() { return '<!doctype html>Site em manutenção' }
+        })
+        const out = await runPostalSync({
+            ...m,
+            fetchImpl,
+            source: osmXml,
+            atomUrl: 'http://inspire.ine.pt/AD/atom/downloadservice.xml',
+            now: new Date('2026-12-10T00:00:00Z'),
+            retryDelayMs: 0
+        })
+        assert.equal(out.bnm.skipped, true)
+        assert.equal(out.osm.addressCount, 3)
+        assert.equal(m.AddressModel.store.some(d => d.id === 'keep-bnm'), true)
+        assert.equal(m.OsmAddressModel.store.length, 3)
     })
 
     it('does not run postal startup ingest unless POSTAL_INGEST_ENABLED', async () => {
