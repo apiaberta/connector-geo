@@ -72,7 +72,7 @@ describe('HTTP routes', () => {
             service: 'connector-geo',
             version: VERSION
         })
-        assert.match(VERSION, /^1\.1\./)
+        assert.match(VERSION, /^1\.2\./)
     })
 
     it('GET /geo/health', async () => {

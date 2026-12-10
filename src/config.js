@@ -24,6 +24,16 @@ export const SYNC_CONCURRENCY = positiveInt(process.env.SYNC_CONCURRENCY, 2)
 export const SYNC_FETCH_TIMEOUT_MS = positiveInt(process.env.SYNC_FETCH_TIMEOUT_MS, 60_000)
 export const SYNC_PARISH_BATCH = positiveInt(process.env.SYNC_PARISH_BATCH, 200)
 
+// Postal / streets ingest (INE BNM + OSM). Monthly, off the daily CAOP slot.
+export const POSTAL_SYNC_CRON = process.env.POSTAL_SYNC_CRON || '20 5 1 * *'
+export const POSTAL_INGEST_ENABLED = envFlag(process.env.POSTAL_INGEST_ENABLED, false)
+export const POSTAL_BNM_ATOM_URL = process.env.POSTAL_BNM_ATOM_URL
+    || 'http://inspire.ine.pt/AD/atom/downloadservice.xml'
+export const POSTAL_OSM_URL = process.env.POSTAL_OSM_URL
+    || 'https://download.geofabrik.de/europe/portugal/portugal-latest.osm.pbf'
+export const POSTAL_BATCH = positiveInt(process.env.POSTAL_BATCH, 500)
+export const POSTAL_TMP_DIR = process.env.POSTAL_TMP_DIR || '/tmp/connector-geo-postal'
+
 export const CACHE_MAX_ENTRIES = positiveInt(process.env.CACHE_MAX_ENTRIES, 250)
 export const CACHE_MAX_BYTES = positiveInt(process.env.CACHE_MAX_BYTES, 1_048_576)
 export const CACHE_MAX_VALUE_BYTES = positiveInt(process.env.CACHE_MAX_VALUE_BYTES, 64 * 1024)
@@ -38,6 +48,14 @@ export const TTL = {
 function positiveInt(value, fallback) {
     const n = parseInt(value, 10)
     return Number.isFinite(n) && n > 0 ? n : fallback
+}
+
+function envFlag(value, fallback = false) {
+    if (value == null || value === '') return fallback
+    const v = String(value).trim().toLowerCase()
+    if (['1', 'true', 'yes', 'on'].includes(v)) return true
+    if (['0', 'false', 'no', 'off'].includes(v)) return false
+    return fallback
 }
 
 export function isLocalMongoUri(uri) {

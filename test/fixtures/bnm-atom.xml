@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>BNM test</title>
+  <entry>
+    <title>Fundão EPSG4258</title>
+    <link rel="alternate" type="application/gml+xml" href="https://inspire.ine.pt/AD/atom/gml/Addresses_0504_EPSG4258.zip" title="Addresses_0504_EPSG4258"/>
+  </entry>
+  <entry>
+    <title>Nested Norte</title>
+    <link rel="alternate" type="application/atom+xml" href="https://inspire.ine.pt/AD/atom/CDG_AD_BNM_pc_Norte_Atom.xml"/>
+  </entry>
+</feed>
