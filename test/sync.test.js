@@ -7,6 +7,7 @@ import {
     isFresh,
     mapLimit,
     parseParishEntry,
+    retryAfterDelayMs,
     shouldSyncOnStartup,
     syncDistricts,
     syncMunicipalities,
@@ -306,6 +307,98 @@ describe('syncParishes', () => {
         assert.equal(r.removedLegacy, 1)
         assert.equal(Parish.store.some(p => p.name === 'Cabouco (Lagoa (Açores))' && p.municipality == null), false)
     })
+
+    it('drops leftover labels whose municipality differs only by case or spaces', async () => {
+        const leftovers = [
+            ['Cabouco', 'Lagoa (açores)'],
+            ['Proença-a-Velha', 'Idanha-a-nova'],
+            ['Alfândega da Fé', 'Alfândega da fé'],
+            ['Tentúgal', 'Montemor-o-velho'],
+            ['Lavre', 'Montemor-o-novo'],
+            ['Condeixa-a-Velha', 'Condeixa-a-nova'],
+            ['Lajes das Flores', 'Lajes das flores'],
+            ['Albergaria-a-Velha', 'Albergaria-a-velha'],
+            ['Aguda', 'Figueiró dos vinhos'],
+            ['Arruda dos Vinhos', 'Arruda dos vinhos'],
+            ['Proença-a-Nova', 'Proença-a-nova'],
+            ['Oliveira do Castelo', 'Guimarães  ']
+        ]
+        const canonical = [
+            ['Cabouco', 'Lagoa (Açores)'],
+            ['Proença-a-Velha', 'Idanha-a-Nova'],
+            ['Alfândega da Fé', 'Alfândega da Fé'],
+            ['Tentúgal', 'Montemor-o-Velho'],
+            ['Lavre', 'Montemor-o-Novo'],
+            ['Condeixa-a-Velha', 'Condeixa-a-Nova'],
+            ['Lajes das Flores', 'Lajes das Flores'],
+            ['Albergaria-a-Velha', 'Albergaria-a-Velha'],
+            ['Aguda', 'Figueiró dos Vinhos'],
+            ['Arruda dos Vinhos', 'Arruda dos Vinhos'],
+            ['Proença-a-Nova', 'Proença-a-Nova'],
+            ['Oliveira do Castelo', 'Guimarães']
+        ]
+        const Parish = createMemoryModel(
+            leftovers.map(([name, muni]) => ({ name: `${name} (${muni})`, municipality: null }))
+        )
+        const Municipality = createMemoryModel(
+            [...new Set(canonical.map(([, m]) => m))].map(name => ({ name, slug: name, codigoine: '0000' }))
+        )
+        const r = await syncParishes({
+            Parish,
+            Municipality,
+            now: new Date('2026-12-10T00:00:00Z'),
+            parishBatch: 50,
+            fetchJSON: async (url) => {
+                if (url.includes('/collections/freguesias/items')) return { features: [] }
+                if (url.includes('/freguesias')) {
+                    return canonical.map(([name, muni]) => `${name} (${muni})`)
+                }
+                throw new Error(`unexpected ${url}`)
+            }
+        })
+        assert.equal(r.geoapi, 12)
+        assert.equal(Parish.store.length, 12)
+        assert.equal(Parish.store.every(p => p.municipality), true)
+        assert.equal(Parish.store.some(p => /\(/.test(p.name) && p.municipality == null), false)
+        assert.ok(Parish.store.find(p => p.name === 'Cabouco' && p.municipality === 'Lagoa (Açores)'))
+        assert.ok(Parish.store.find(p => p.name === 'Oliveira do Castelo' && p.municipality === 'Guimarães'))
+    })
+
+    it('keeps previous INE codes when CAOP is unavailable', async () => {
+        const Parish = createMemoryModel([
+            {
+                name: 'Capote',
+                municipality: 'Fundão',
+                codigoine: '050403',
+                municipality_code: '0504',
+                district_code: '05'
+            }
+        ])
+        const Municipality = createMemoryModel([
+            { name: 'Fundão', slug: 'fundao', codigoine: '0504', district: 'Castelo Branco' }
+        ])
+        await syncParishes({
+            Parish,
+            Municipality,
+            now: new Date('2026-12-10T00:00:00Z'),
+            parishBatch: 50,
+            fetchJSON: async (url) => {
+                if (url.includes('/collections/freguesias/items')) {
+                    const err = new Error('HTTP 429 for CAOP')
+                    err.status = 429
+                    err.retryAfter = '0'
+                    throw err
+                }
+                if (url.includes('/freguesias')) return ['Capote (Fundão)']
+                throw new Error(`unexpected ${url}`)
+            },
+            sleepFn: async () => {},
+            caopAttempts: 2
+        })
+        const capote = Parish.store.find(p => p.name === 'Capote')
+        assert.equal(capote.codigoine, '050403')
+        assert.equal(capote.municipality_code, '0504')
+    })
 })
 
 describe('fetchCaopParishes', () => {
@@ -350,6 +443,33 @@ describe('fetchCaopParishes', () => {
         assert.equal(docs.length, 250)
         assert.equal(urls.length, 3)
         assert.equal(docs[0].source, 'dgt-caop2025')
+    })
+
+    it('retries HTTP 429 and honours Retry-After', async () => {
+        const waits = []
+        let hits = 0
+        const fetchJSON = async () => {
+            hits++
+            if (hits < 3) {
+                const err = new Error('HTTP 429 for CAOP')
+                err.status = 429
+                err.retryAfter = '0'
+                throw err
+            }
+            return {
+                numberMatched: 1,
+                features: [{ properties: { dtmnfr: '050411', freguesia: 'Capote', municipio: 'Fundão' } }],
+                links: []
+            }
+        }
+        const docs = await fetchCaopParishes(fetchJSON, {
+            now: new Date('2026-12-10T00:00:00Z'),
+            sleepFn: async (ms) => { waits.push(ms) }
+        })
+        assert.equal(hits, 3)
+        assert.equal(docs.length, 1)
+        assert.deepEqual(waits, [0, 0])
+        assert.equal(retryAfterDelayMs({ retryAfter: '2' }, 0), 2000)
     })
 })
 

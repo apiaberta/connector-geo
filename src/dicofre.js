@@ -44,6 +44,8 @@ export function foldName(value) {
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
         .replace(/\s+/g, ' ')
+        .replace(/\s+\)/g, ')')
+        .replace(/\(\s+/g, '(')
         .trim()
 }
 
@@ -94,6 +96,46 @@ export function splitBalancedParishLabel(text) {
         }
     }
     return { name: value, municipality: null }
+}
+
+export function parishLabelKey(name, municipality) {
+    if (municipality == null || municipality === '') return foldName(name)
+    return foldName(`${name} (${municipality})`)
+}
+
+export function parishNameMuniKey(name, municipality) {
+    return `${foldName(name)}|${foldName(municipality)}`
+}
+
+export function parishKeepKeys(docs = []) {
+    const labels = new Set()
+    const nameMuni = new Set()
+    const codes = new Set()
+    const exact = new Set()
+    for (const doc of docs) {
+        if (!doc) continue
+        if (doc.codigoine) codes.add(doc.codigoine)
+        if (doc.name && doc.municipality) {
+            labels.add(parishLabelKey(doc.name, doc.municipality))
+            nameMuni.add(parishNameMuniKey(doc.name, doc.municipality))
+        }
+        if (doc.name) labels.add(foldName(doc.name))
+        exact.add(`${doc.name}\0${doc.municipality ?? ''}`)
+    }
+    return { labels, nameMuni, codes, exact }
+}
+
+/** Old "Parish (Municipality)" rows or case/spacing variants of the same parish. */
+export function isLegacyParishDuplicate(row, keep) {
+    if (!row || !keep) return false
+    if (keep.exact.has(`${row.name}\0${row.municipality ?? ''}`)) return false
+    if (row.codigoine && keep.codes.has(row.codigoine)) return false
+    const foldedName = foldName(row.name)
+    if (keep.labels.has(foldedName)) return true
+    if (row.municipality != null && row.municipality !== '') {
+        return keep.nameMuni.has(parishNameMuniKey(row.name, row.municipality))
+    }
+    return false
 }
 
 export function parishMunicipalityFilter(municipality) {

@@ -4,7 +4,9 @@ import {
     codesFromDicofre,
     districtCode,
     foldName,
+    isLegacyParishDuplicate,
     municipalityCode,
+    parishKeepKeys,
     parishMunicipalityFilter,
     splitParishLabel
 } from '../src/dicofre.js'
@@ -56,5 +58,44 @@ describe('dicofre', () => {
         assert.ok(named.municipality instanceof RegExp)
         assert.equal(named.municipality.test('Fundão'), true)
         assert.equal(foldName('Águeda'), 'agueda')
+        assert.equal(foldName('Guimarães  '), foldName('Guimarães'))
+        assert.equal(foldName('Oliveira do Castelo (Guimarães  )'), foldName('Oliveira do Castelo (Guimarães)'))
+    })
+
+    it('treats municipality case/spacing variants as the same parish label', () => {
+        const current = [
+            { name: 'Cabouco', municipality: 'Lagoa (Açores)' },
+            { name: 'Proença-a-Velha', municipality: 'Idanha-a-Nova' },
+            { name: 'Alfândega da Fé', municipality: 'Alfândega da Fé' },
+            { name: 'Tentúgal', municipality: 'Montemor-o-Velho' },
+            { name: 'Lavre', municipality: 'Montemor-o-Novo' },
+            { name: 'Condeixa-a-Velha', municipality: 'Condeixa-a-Nova' },
+            { name: 'Lajes das Flores', municipality: 'Lajes das Flores' },
+            { name: 'Albergaria-a-Velha', municipality: 'Albergaria-a-Velha' },
+            { name: 'Aguda', municipality: 'Figueiró dos Vinhos' },
+            { name: 'Arruda dos Vinhos', municipality: 'Arruda dos Vinhos' },
+            { name: 'Proença-a-Nova', municipality: 'Proença-a-Nova' },
+            { name: 'Oliveira do Castelo', municipality: 'Guimarães' }
+        ]
+        const keep = parishKeepKeys(current)
+        const leftover = [
+            { name: 'Cabouco (Lagoa (açores))', municipality: null },
+            { name: 'Proença-a-Velha (Idanha-a-nova)', municipality: null },
+            { name: 'Alfândega da Fé (Alfândega da fé)', municipality: null },
+            { name: 'Tentúgal (Montemor-o-velho)', municipality: null },
+            { name: 'Lavre (Montemor-o-novo)', municipality: null },
+            { name: 'Condeixa-a-Velha (Condeixa-a-nova)', municipality: null },
+            { name: 'Lajes das Flores (Lajes das flores)', municipality: null },
+            { name: 'Albergaria-a-Velha (Albergaria-a-velha)', municipality: null },
+            { name: 'Aguda (Figueiró dos vinhos)', municipality: null },
+            { name: 'Arruda dos Vinhos (Arruda dos vinhos)', municipality: null },
+            { name: 'Proença-a-Nova (Proença-a-nova)', municipality: null },
+            { name: 'Oliveira do Castelo (Guimarães  )', municipality: null }
+        ]
+        for (const row of leftover) {
+            assert.equal(isLegacyParishDuplicate(row, keep), true, row.name)
+        }
+        assert.equal(isLegacyParishDuplicate({ name: 'Ghost Parish', municipality: null }, keep), false)
+        assert.equal(isLegacyParishDuplicate(current[0], keep), false)
     })
 })

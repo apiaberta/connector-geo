@@ -7,7 +7,11 @@ import {
     codesFromDicofre,
     districtCode,
     foldName,
+    isLegacyParishDuplicate,
     municipalityCode,
+    parishKeepKeys,
+    parishLabelKey,
+    parishNameMuniKey,
     splitParishLabel
 } from './dicofre.js'
 import {
@@ -121,7 +125,9 @@ function caopNextPageUrl(data, currentUrl, fetchedThisPage, limit) {
 export async function fetchCaopParishes(get, {
     caopBase = CAOP_API_BASE,
     pageSize = CAOP_PAGE_SIZE,
-    now = new Date()
+    now = new Date(),
+    sleepFn,
+    attempts
 } = {}) {
     const docs = []
     const limit = Math.min(Math.max(1, pageSize), 100)
@@ -129,7 +135,7 @@ export async function fetchCaopParishes(get, {
     let pages = 0
     while (url && pages < 200) {
         pages++
-        const data = await get(url)
+        const data = await getWithRetry(get, url, { sleepFn, attempts })
         const features = Array.isArray(data?.features) ? data.features : []
         for (const feature of features) {
             const props = feature?.properties || {}
@@ -170,10 +176,54 @@ export async function mapLimit(items, concurrency, fn) {
     return results
 }
 
+export function httpErrorStatus(err) {
+    if (err?.status != null) return Number(err.status)
+    const match = String(err?.message || '').match(/HTTP (\d+)/)
+    return match ? Number(match[1]) : null
+}
+
+export function retryAfterDelayMs(err, attempt = 0) {
+    const raw = err?.retryAfter
+    if (raw != null && raw !== '') {
+        const seconds = Number(raw)
+        if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000)
+        const when = Date.parse(raw)
+        if (Number.isFinite(when)) return Math.max(0, when - Date.now())
+    }
+    return Math.min(8_000, 250 * 2 ** attempt)
+}
+
 export async function fetchJSON(url, { timeoutMs = SYNC_FETCH_TIMEOUT_MS, fetchImpl = fetch } = {}) {
     const res = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) })
-    if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`)
+    if (!res.ok) {
+        const err = new Error(`HTTP ${res.status} for ${url}`)
+        err.status = res.status
+        err.retryAfter = res.headers?.get?.('retry-after')
+        throw err
+    }
     return res.json()
+}
+
+async function getWithRetry(get, url, {
+    attempts = 6,
+    sleepFn
+} = {}) {
+    const wait = sleepFn || ((ms) => new Promise(resolve => setTimeout(resolve, ms)))
+    let last
+    for (let i = 0; i < attempts; i++) {
+        try {
+            return await get(url)
+        } catch (err) {
+            last = err
+            const status = httpErrorStatus(err)
+            if ((status === 429 || status === 503) && i < attempts - 1) {
+                await wait(retryAfterDelayMs(err, i))
+                continue
+            }
+            throw err
+        }
+    }
+    throw last
 }
 
 function assertNotBulkDistrictsDump(url) {
@@ -205,7 +255,9 @@ function deps(overrides = {}) {
         parishBatch:  overrides.parishBatch ?? SYNC_PARISH_BATCH,
         geoBase:      overrides.geoBase || GEO_API_BASE,
         caopBase:     overrides.caopBase || CAOP_API_BASE,
-        caopPageSize: overrides.caopPageSize ?? CAOP_PAGE_SIZE
+        caopPageSize: overrides.caopPageSize ?? CAOP_PAGE_SIZE,
+        sleepFn:      overrides.sleepFn,
+        caopAttempts: overrides.caopAttempts
     }
 }
 
@@ -335,6 +387,29 @@ export async function syncMunicipalities(overrides = {}) {
     return { upserted, skipped, failed, total: list.length }
 }
 
+function applyExistingIneCodes(docs, existing) {
+    const byNameMuni = new Map()
+    const byLabel = new Map()
+    for (const row of existing || []) {
+        if (!row?.codigoine) continue
+        if (row.name && row.municipality) {
+            byNameMuni.set(parishNameMuniKey(row.name, row.municipality), row)
+            byLabel.set(parishLabelKey(row.name, row.municipality), row)
+        }
+        if (row.name) byLabel.set(foldName(row.name), row)
+    }
+    for (const doc of docs) {
+        if (doc.codigoine) continue
+        const prev = byNameMuni.get(parishNameMuniKey(doc.name, doc.municipality))
+            || byLabel.get(parishLabelKey(doc.name, doc.municipality))
+            || byLabel.get(foldName(doc.name))
+        if (!prev) continue
+        doc.codigoine = prev.codigoine
+        doc.municipality_code = doc.municipality_code || prev.municipality_code
+        doc.district_code = doc.district_code || prev.district_code
+    }
+}
+
 function parishWriteOp(doc) {
     const $set = { ...doc }
     for (const key of Object.keys($set)) {
@@ -361,7 +436,9 @@ export async function syncParishes(overrides = {}) {
         parishBatch,
         geoBase,
         caopBase,
-        caopPageSize
+        caopPageSize,
+        sleepFn,
+        caopAttempts
     } = deps(overrides)
     console.log('[sync] Fetching parishes...')
 
@@ -376,7 +453,9 @@ export async function syncParishes(overrides = {}) {
 
     let caopDocs = []
     try {
-        caopDocs = await fetchCaopParishes(get, { caopBase, pageSize: caopPageSize, now })
+        caopDocs = await fetchCaopParishes(get, {
+            caopBase, pageSize: caopPageSize, now, sleepFn, attempts: caopAttempts
+        })
         console.log(`[sync] CAOP 2025: ${caopDocs.length} parishes (geometry skipped)`)
     } catch (err) {
         console.error('[sync] CAOP 2025 parishes failed:', err.message)
@@ -399,6 +478,15 @@ export async function syncParishes(overrides = {}) {
         docs.push(doc)
     }
 
+    let existing = []
+    if (typeof Par.find === 'function') {
+        existing = await Par.find({}, {
+            name: 1, municipality: 1, codigoine: 1, municipality_code: 1, district_code: 1
+        }).lean()
+        if (!Array.isArray(existing)) existing = []
+        applyExistingIneCodes(docs, existing)
+    }
+
     let upserted = 0
     for (let i = 0; i < docs.length; i += parishBatch) {
         const batch = docs.slice(i, i + parishBatch)
@@ -410,20 +498,19 @@ export async function syncParishes(overrides = {}) {
     }
 
     let removedLegacy = 0
-    if (typeof Par.deleteMany === 'function') {
-        const replacedNames = []
-        for (const doc of docs) {
-            if (doc.name) replacedNames.push(doc.name)
-            if (doc.name && doc.municipality) {
-                replacedNames.push(`${doc.name} (${doc.municipality})`)
-            }
+    if (typeof Par.deleteMany === 'function' && docs.length) {
+        const keep = parishKeepKeys(docs)
+        if (!existing.length && typeof Par.find === 'function') {
+            existing = await Par.find({}, { name: 1, municipality: 1, codigoine: 1 }).lean()
+            if (!Array.isArray(existing)) existing = []
         }
-        if (replacedNames.length) {
-            const result = await Par.deleteMany({
-                municipality: null,
-                name: { $in: replacedNames }
-            })
-            removedLegacy = result?.deletedCount || 0
+        for (const row of existing) {
+            if (!isLegacyParishDuplicate(row, keep)) continue
+            const filter = row._id != null
+                ? { _id: row._id }
+                : { name: row.name, municipality: row.municipality }
+            const result = await Par.deleteMany(filter)
+            removedLegacy += result?.deletedCount || 0
         }
     }
 
