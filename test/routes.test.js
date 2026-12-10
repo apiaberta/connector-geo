@@ -150,6 +150,46 @@ describe('HTTP routes', () => {
         })
     })
 
+    it('GET /geo/parishes filters by municipality name or DICOFRE code', async () => {
+        if (ctx.app) await ctx.app.close()
+        ctx = await makeApp({
+            Municipality: createMemoryModel([
+                sampleMunicipality(),
+                {
+                    codigoine: '0504',
+                    name: 'Fundão',
+                    slug: 'fundao',
+                    district: 'Castelo Branco'
+                }
+            ]),
+            Parish: createMemoryModel([
+                { name: 'Marvila', municipality: 'Lisboa', district: 'Lisboa', municipality_code: '1106', district_code: '11', codigoine: '110609' },
+                {
+                    name: 'Capote',
+                    municipality: 'Fundão',
+                    district: 'Castelo Branco',
+                    municipality_code: '0504',
+                    district_code: '05',
+                    codigoine: '050403'
+                }
+            ])
+        })
+        const byName = await ctx.app.inject({ method: 'GET', url: '/geo/parishes?municipality=Fundão' })
+        assert.equal(byName.statusCode, 200)
+        assert.equal(byName.json().count, 1)
+        assert.equal(byName.json().data[0].name, 'Capote')
+        assert.equal(byName.json().data[0].codigoine, '050403')
+
+        const byCode = await ctx.app.inject({ method: 'GET', url: '/geo/parishes?municipality=0504' })
+        assert.equal(byCode.json().count, 1)
+        assert.equal(byCode.json().data[0].municipality, 'Fundão')
+
+        const nested = await ctx.app.inject({ method: 'GET', url: '/geo/municipalities/fundao/parishes' })
+        assert.equal(nested.statusCode, 200)
+        assert.equal(nested.json().count, 1)
+        assert.equal(nested.json().data[0].name, 'Capote')
+    })
+
     it('GET /geo/meta does not load geojson', async () => {
         const res = await ctx.app.inject({ method: 'GET', url: '/geo/meta' })
         assert.equal(res.statusCode, 200)

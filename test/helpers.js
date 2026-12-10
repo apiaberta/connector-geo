@@ -17,7 +17,11 @@ function valueMatches(docVal, spec) {
 
 function matches(doc, filter) {
     if (!filter || Object.keys(filter).length === 0) return true
+    if (Array.isArray(filter.$or)) {
+        if (!filter.$or.some(sub => matches(doc, sub))) return false
+    }
     for (const [key, spec] of Object.entries(filter)) {
+        if (key === '$or') continue
         if (!valueMatches(doc[key], spec)) return false
     }
     return true
@@ -117,6 +121,16 @@ export function createMemoryModel(docs = []) {
                 }
             }
             return { ok: 1 }
+        },
+        async deleteMany(filter = {}) {
+            let deletedCount = 0
+            for (let i = store.length - 1; i >= 0; i--) {
+                if (matches(store[i], filter)) {
+                    store.splice(i, 1)
+                    deletedCount++
+                }
+            }
+            return { deletedCount }
         }
     }
     return model
