@@ -14,6 +14,7 @@
     "fastify": "^5.8.2",
     "mongoose": "^8.4.0",
     "node-cron": "^3.0.3",
+    "osm-pbf-parser": "^2.3.0",
     "saxes": "^6.0.0",
     "unbzip2-stream": "^1.4.3",
     "yauzl": "^3.4.0"

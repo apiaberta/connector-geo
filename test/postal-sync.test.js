@@ -9,8 +9,10 @@ import {
     ingestOsmXml,
     shouldSyncPostalOnStartup,
     syncBnm,
-    syncOsm
+    syncOsm,
+    withRetries
 } from '../src/postal/sync.js'
+import { osmFormatFromUrl } from '../src/postal/parse-osm-pbf.js'
 
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), 'fixtures')
 
@@ -33,7 +35,12 @@ describe('postal ingest', () => {
         assert.equal(r.withPostcode, 2)
         assert.equal(m.AddressModel.store.length, 2)
         assert.equal(m.AddressModel.store[0].source, 'ine-bnm')
-        assert.ok(m.StreetModel.store.find(s => s.name.includes('Avenida Monsenhor')))
+        const street = m.StreetModel.store.find(s => s.name.includes('Avenida Monsenhor'))
+        assert.ok(street)
+        assert.equal(street.address_count, 1)
+        await ingestBnmGml(xml, m)
+        const again = m.StreetModel.store.find(s => s.name.includes('Avenida Monsenhor'))
+        assert.equal(again.address_count, 1)
         assert.equal(m.StreetModel.findOneAndUpdate, undefined)
     })
 
@@ -85,20 +92,97 @@ describe('postal ingest', () => {
         const r = await syncOsm({
             ...m,
             fetchImpl,
-            osmUrl: 'https://download.geofabrik.de/europe/portugal-latest.osm.bz2',
+            osmUrl: 'https://download.geofabrik.de/europe/portugal/portugal-latest.osm.pbf',
             source: xml
         })
         assert.equal(r.addressCount, 3)
     })
 
-    it('runs postal startup ingest only when both collections are empty', async () => {
+    it('detects the current Geofabrik PBF URL', () => {
+        assert.equal(osmFormatFromUrl('https://download.geofabrik.de/europe/portugal/portugal-latest.osm.pbf'), 'pbf')
+        assert.equal(osmFormatFromUrl('https://download.geofabrik.de/europe/portugal-latest.osm.bz2'), 'bz2')
+    })
+
+    it('retries BNM ATOM HTTP 500 then succeeds without blocking', async () => {
+        const m = models()
+        const atom = readFileSync(join(FIXTURES, 'bnm-atom.xml'), 'utf8')
+        const gml = readFileSync(join(FIXTURES, 'bnm-fundao.gml'), 'utf8')
+        let atomHits = 0
+        const fetchImpl = async (url) => {
+            if (String(url).includes('downloadservice') || String(url).includes('Atom.xml')) {
+                atomHits++
+                if (atomHits < 3) {
+                    return { ok: false, status: 500 }
+                }
+                return { ok: true, async text() { return atom } }
+            }
+            if (String(url).includes('Addresses_0504')) {
+                return { ok: true, async text() { return gml } }
+            }
+            throw new Error(`unexpected fetch ${url}`)
+        }
+        const r = await syncBnm({
+            ...m,
+            fetchImpl,
+            atomUrl: 'http://inspire.ine.pt/AD/atom/downloadservice.xml',
+            now: new Date('2026-12-10T00:00:00Z'),
+            retryDelayMs: 0
+        })
+        assert.ok(atomHits >= 3)
+        assert.equal(r.addressCount, 2)
+    })
+
+    it('withRetries gives up on persistent 500', async () => {
+        let n = 0
+        await assert.rejects(() => withRetries(async () => {
+            n++
+            throw new Error('HTTP 500 for atom')
+        }, { attempts: 3, delayMs: 0 }), /HTTP 500/)
+        assert.equal(n, 3)
+    })
+
+    it('drops orphan streets from a previous generation', async () => {
+        const m = models()
+        m.StreetModel.store.push({
+            key: 'old-street|0504||ine-bnm',
+            name: 'Rua Velha',
+            source: 'ine-bnm',
+            generation: 'old',
+            address_count: 99
+        })
+        const xml = readFileSync(join(FIXTURES, 'bnm-fundao.gml'), 'utf8')
+        const atom = readFileSync(join(FIXTURES, 'bnm-atom.xml'), 'utf8')
+        const fetchImpl = async (url) => {
+            if (String(url).includes('downloadservice') || String(url).includes('Atom.xml')) {
+                return { ok: true, async text() { return atom } }
+            }
+            return { ok: true, async text() { return xml } }
+        }
+        await syncBnm({
+            ...m,
+            fetchImpl,
+            atomUrl: 'http://inspire.ine.pt/AD/atom/downloadservice.xml',
+            now: new Date('2026-12-10T00:00:00Z'),
+            retryDelayMs: 0
+        })
+        assert.equal(m.StreetModel.store.some(s => s.name === 'Rua Velha'), false)
+    })
+
+    it('does not run postal startup ingest unless POSTAL_INGEST_ENABLED', async () => {
         assert.equal(await shouldSyncPostalOnStartup({
             AddressModel: createMemoryModel([]),
-            OsmAddressModel: createMemoryModel([])
+            OsmAddressModel: createMemoryModel([]),
+            ingestEnabled: false
+        }), false)
+        assert.equal(await shouldSyncPostalOnStartup({
+            AddressModel: createMemoryModel([]),
+            OsmAddressModel: createMemoryModel([]),
+            ingestEnabled: true
         }), true)
         assert.equal(await shouldSyncPostalOnStartup({
             AddressModel: createMemoryModel([{ id: 'x' }]),
-            OsmAddressModel: createMemoryModel([])
+            OsmAddressModel: createMemoryModel([]),
+            ingestEnabled: true
         }), false)
     })
 })

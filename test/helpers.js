@@ -73,12 +73,15 @@ function query(rows, { one = false } = {}) {
     const state = { rows: [...rows] }
     const api = {
         sort(spec = {}) {
-            const key = Object.keys(spec)[0]
-            if (!key) return api
-            const dir = spec[key]
+            const keys = Object.entries(spec)
+            if (!keys.length) return api
             state.rows.sort((a, b) => {
-                if (a[key] < b[key]) return dir < 0 ? 1 : -1
-                if (a[key] > b[key]) return dir < 0 ? -1 : 1
+                for (const [key, dir] of keys) {
+                    const av = a[key]
+                    const bv = b[key]
+                    if (av < bv) return dir < 0 ? 1 : -1
+                    if (av > bv) return dir < 0 ? -1 : 1
+                }
                 return 0
             })
             return api
@@ -102,7 +105,8 @@ function query(rows, { one = false } = {}) {
 }
 
 export function createMemoryModel(docs = []) {
-    const store = docs.map(d => ({ ...d }))
+    let seq = 0
+    const store = docs.map(d => ({ _id: d._id || d.id || `m${++seq}`, ...d }))
     const model = {
         store,
         projections: [],

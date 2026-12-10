@@ -19,7 +19,9 @@ import { Address, Locality, OsmAddress, POSTAL_SYNC_ID, PostalSyncState, Street 
 import { parseAtomFeed } from './parse-atom.js'
 import { parseBnmGml } from './parse-bnm.js'
 import { parseOsmXml } from './parse-osm.js'
+import { osmFormatFromUrl, parseOsmPbf } from './parse-osm-pbf.js'
 import { streetNorm } from './normalize.js'
+import { POSTAL_INGEST_ENABLED } from '../config.js'
 
 function generationId(date = new Date()) {
     return date.toISOString()
@@ -112,9 +114,10 @@ async function flushRollups(StreetModel, LocalityModel, streets, localities, gen
                         cp4: row.cp4,
                         sources: row.sources,
                         generation,
-                        synced_at: syncedAt
-                    },
-                    $inc: { address_count: row.address_count }
+                        synced_at: syncedAt,
+                        address_count: row.address_count,
+                        source: row.source
+                    }
                 },
                 upsert: true
             }
@@ -137,9 +140,10 @@ async function flushRollups(StreetModel, LocalityModel, streets, localities, gen
                         cp4: row.cp4,
                         sources: row.sources,
                         generation,
-                        synced_at: syncedAt
-                    },
-                    $inc: { address_count: row.address_count }
+                        synced_at: syncedAt,
+                        address_count: row.address_count,
+                        source: row.source
+                    }
                 },
                 upsert: true
             }
@@ -167,7 +171,8 @@ function ingestAddress(doc, ctx) {
             parish_name: doc.parish_name,
             district_code: doc.district_code,
             cp4: doc.cp4,
-            sources: [doc.source === 'osm' ? 'OSM' : 'INE-BNM']
+            sources: [doc.source === 'osm' ? 'OSM' : 'INE-BNM'],
+            source: doc.source === 'osm' ? 'osm' : 'ine-bnm'
         })
     }
     if (doc.locality) {
@@ -179,7 +184,8 @@ function ingestAddress(doc, ctx) {
             parish_code: doc.parish_code,
             district_code: doc.district_code,
             cp4: doc.cp4,
-            sources: [doc.source === 'osm' ? 'OSM' : 'INE-BNM']
+            sources: [doc.source === 'osm' ? 'OSM' : 'INE-BNM'],
+            source: doc.source === 'osm' ? 'osm' : 'ine-bnm'
         })
     }
 }
@@ -199,7 +205,6 @@ function newCtx(generation, syncedAt) {
 async function maybeFlush(ctx, Model, StreetModel, LocalityModel, batch) {
     if (ctx.ops.length >= batch) {
         await flushOps(Model, ctx.ops)
-        await flushRollups(StreetModel, LocalityModel, ctx.streets, ctx.localities, ctx.generation, ctx.syncedAt)
     }
 }
 
@@ -235,7 +240,15 @@ async function ingestBnmGmlFlush(source, opts) {
     }
 }
 
-export async function ingestOsmXml(source, {
+export async function ingestOsmXml(source, opts = {}) {
+    return ingestOsmParsed(source, parseOsmXml, opts)
+}
+
+export async function ingestOsmPbf(source, opts = {}) {
+    return ingestOsmParsed(source, parseOsmPbf, opts)
+}
+
+async function ingestOsmParsed(source, parseFn, {
     OsmAddressModel = OsmAddress,
     StreetModel = Street,
     LocalityModel = Locality,
@@ -245,7 +258,7 @@ export async function ingestOsmXml(source, {
 } = {}) {
     const ctx = newCtx(generation, syncedAt)
     let chain = Promise.resolve()
-    const parsed = await parseOsmXml(source, {
+    const parsed = await parseFn(source, {
         onAddress(doc) {
             chain = chain.then(async () => {
                 ingestAddress(doc, ctx)
@@ -260,6 +273,22 @@ export async function ingestOsmXml(source, {
         addressCount: ctx.count || parsed.addressCount,
         withPostcode: ctx.withPostcode || parsed.withPostcode
     }
+}
+
+export async function withRetries(fn, { attempts = 3, delayMs = 400 } = {}) {
+    let last
+    for (let i = 1; i <= attempts; i++) {
+        try {
+            return await fn()
+        } catch (err) {
+            last = err
+            const msg = String(err?.message || err)
+            const retryable = /HTTP 5\d\d|down|ECONNRESET|ETIMEDOUT|abort|network/i.test(msg)
+            if (i === attempts || !retryable) throw err
+            if (delayMs) await new Promise(r => setTimeout(r, delayMs * i))
+        }
+    }
+    throw last
 }
 
 function openZipBuffer(buf) {
@@ -348,7 +377,8 @@ export async function syncBnm({
     tmpDir = POSTAL_TMP_DIR,
     batch = POSTAL_BATCH,
     now = new Date(),
-    logger
+    logger,
+    retryDelayMs = 400
 } = {}) {
     const generation = generationId(now)
     await SyncStateModel.updateOne(
@@ -357,7 +387,10 @@ export async function syncBnm({
         { upsert: true }
     )
     try {
-        const downloads = await collectAtomDownloads(atomUrl, { fetchImpl, timeoutMs })
+        const downloads = await withRetries(
+            () => collectAtomDownloads(atomUrl, { fetchImpl, timeoutMs }),
+            { attempts: 3, delayMs: retryDelayMs }
+        )
         if (!downloads.length) {
             throw new Error('BNM ATOM returned no GML/ZIP downloads (service may be down)')
         }
@@ -365,7 +398,10 @@ export async function syncBnm({
         let withPostcode = 0
         await mkdir(tmpDir, { recursive: true })
         for (const item of downloads) {
-            const res = await fetchResponse(item.href, { fetchImpl, timeoutMs })
+            const res = await withRetries(
+                () => fetchResponse(item.href, { fetchImpl, timeoutMs }),
+                { attempts: 3, delayMs: retryDelayMs }
+            )
             const body = asReadable(res.body)
             const dest = join(tmpDir, `bnm-${Date.now()}-${Math.random().toString(16).slice(2)}`)
             try {
@@ -397,6 +433,8 @@ export async function syncBnm({
             }
         }
         await AddressModel.deleteMany?.({ generation: { $ne: generation }, source: 'ine-bnm' })
+        await StreetModel.deleteMany?.({ generation: { $ne: generation }, source: 'ine-bnm' })
+        await LocalityModel.deleteMany?.({ generation: { $ne: generation }, source: 'ine-bnm' })
         await SyncStateModel.updateOne(
             { _id: POSTAL_SYNC_ID },
             {
@@ -425,13 +463,11 @@ export async function syncBnm({
 function osmReader(res, url) {
     const body = asReadable(res.body)
     const path = String(url || '')
-    if (/\.bz2($|\?)/i.test(path) || (res.headers?.get?.('content-type') || '').includes('bzip')) {
-        return body.pipe(unbzip2())
-    }
-    if (/\.gz($|\?)/i.test(path)) {
-        return body.pipe(createGunzip())
-    }
-    return body
+    const type = res.headers?.get?.('content-type') || ''
+    const format = osmFormatFromUrl(path, type)
+    if (format === 'bz2') return { format, stream: body.pipe(unbzip2()) }
+    if (format === 'gz') return { format, stream: body.pipe(createGunzip()) }
+    return { format, stream: body }
 }
 
 export async function syncOsm({
@@ -454,15 +490,24 @@ export async function syncOsm({
         { upsert: true }
     )
     try {
-        let xmlSource = source
-        if (!xmlSource) {
-            const res = await fetchResponse(osmUrl, { fetchImpl, timeoutMs })
-            xmlSource = osmReader(res, osmUrl) || await responseText(res)
+        let osmSource = source
+        let format = source ? 'xml' : osmFormatFromUrl(osmUrl)
+        if (!osmSource) {
+            const res = await withRetries(
+                () => fetchResponse(osmUrl, { fetchImpl, timeoutMs }),
+                { attempts: 3, delayMs: 400 }
+            )
+            const read = osmReader(res, osmUrl)
+            format = read.format
+            osmSource = read.stream || await responseText(res)
         }
-        const r = await ingestOsmXml(xmlSource, {
+        const ingest = format === 'pbf' ? ingestOsmPbf : ingestOsmXml
+        const r = await ingest(osmSource, {
             OsmAddressModel, StreetModel, LocalityModel, generation, syncedAt: now, batch
         })
         await OsmAddressModel.deleteMany?.({ generation: { $ne: generation }, source: 'osm' })
+        await StreetModel.deleteMany?.({ generation: { $ne: generation }, source: 'osm' })
+        await LocalityModel.deleteMany?.({ generation: { $ne: generation }, source: 'osm' })
         await SyncStateModel.updateOne(
             { _id: POSTAL_SYNC_ID },
             {
@@ -526,7 +571,15 @@ export async function runPostalSync(overrides = {}) {
     return inflight
 }
 
+export function postalIngestEnabled(overrides = {}) {
+    if (overrides.ingestEnabled != null) return Boolean(overrides.ingestEnabled)
+    const v = process.env.POSTAL_INGEST_ENABLED
+    if (v == null || v === '') return POSTAL_INGEST_ENABLED
+    return ['1', 'true', 'yes', 'on'].includes(String(v).trim().toLowerCase())
+}
+
 export async function shouldSyncPostalOnStartup(overrides = {}) {
+    if (!postalIngestEnabled(overrides)) return false
     const force = process.env.POSTAL_SYNC_ON_STARTUP
     if (force === '1' || force === 'true') return true
     if (force === '0' || force === 'false') return false

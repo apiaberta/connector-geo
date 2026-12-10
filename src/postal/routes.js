@@ -77,12 +77,19 @@ function matchesTokens(doc, tokens) {
     return tokens.every(t => hay.includes(t))
 }
 
-async function findBoth(Address, OsmAddress, filter, projection, { skip = 0, limit = 20, sort = { street: 1 } } = {}) {
+export function compareStreetId(a, b) {
+    const c = String(a.street || a.name || '').localeCompare(String(b.street || b.name || ''), 'pt')
+    if (c) return c
+    return String(a._id || a.id || '').localeCompare(String(b._id || b.id || ''))
+}
+
+async function findBoth(Address, OsmAddress, filter, projection, { skip = 0, limit = 20, sort = { street: 1, _id: 1 } } = {}) {
+    const take = skip + limit
     const [a, o] = await Promise.all([
-        Address.find(filter, projection).sort(sort).skip(skip).limit(limit).lean(),
-        OsmAddress.find(filter, projection).sort(sort).skip(skip).limit(limit).lean()
+        Address.find(filter, projection).sort(sort).limit(take).lean(),
+        OsmAddress.find(filter, projection).sort(sort).limit(take).lean()
     ])
-    return [...a, ...o]
+    return [...a, ...o].sort(compareStreetId).slice(skip, skip + limit)
 }
 
 async function countBoth(Address, OsmAddress, filter) {
@@ -114,11 +121,20 @@ export function createPostalRoutes({
                 SyncState.findOne({ _id: POSTAL_SYNC_ID }).lean()
             ])
             const withCp = (state?.bnm_with_postcode || 0) + (state?.osm_with_postcode || 0)
+            const total = addresses + osm
+            const ingestOn = ['1', 'true', 'yes', 'on'].includes(String(process.env.POSTAL_INGEST_ENABLED || '').trim().toLowerCase())
             return postalEnvelope({
+                ingest_enabled: ingestOn,
+                data_available: total > 0,
+                note: total > 0
+                    ? null
+                    : ingestOn
+                        ? 'Postal collections are empty. Ingest is enabled and will run on the monthly cron or next startup if still empty.'
+                        : 'Postal ingest is disabled (POSTAL_INGEST_ENABLED). Endpoints return empty until DevOps enables it.',
                 addresses: {
                     ine_bnm: addresses,
                     osm,
-                    total: addresses + osm,
+                    total,
                     with_postcode: withCp
                 },
                 streets,
@@ -147,13 +163,12 @@ export function createPostalRoutes({
             const tokens = filter._tokens
             delete filter._tokens
             const [rawRows, rawTotal] = await Promise.all([
-                findBoth(Address, OsmAddress, filter, { location: 1, street: 1, street_norm: 1, house_number: 1, locality: 1, locality_norm: 1, postal_code: 1, cp4: 1, cp3: 1, parish_code: 1, parish_name: 1, municipality_code: 1, municipality_name: 1, district_code: 1, district_name: 1, source: 1, id: 1 }, { skip: 0, limit: Math.max(limit * page, 50) }),
+                findBoth(Address, OsmAddress, filter, { location: 1, street: 1, street_norm: 1, house_number: 1, locality: 1, locality_norm: 1, postal_code: 1, cp4: 1, cp3: 1, parish_code: 1, parish_name: 1, municipality_code: 1, municipality_name: 1, district_code: 1, district_name: 1, source: 1, id: 1, _id: 1 }, { skip, limit }),
                 countBoth(Address, OsmAddress, filter)
             ])
             const rows = rawRows.filter(d => matchesTokens(d, tokens))
-                .sort((a, b) => String(a.street || '').localeCompare(String(b.street || ''), 'pt'))
             const total = tokens?.length > 1 ? rows.length : rawTotal
-            return paged(rows.slice(skip, skip + limit).map(d => publicAddress(d)), {
+            return paged(rows.map(d => publicAddress(d)), {
                 page, limit, total
             })
         })
@@ -172,7 +187,7 @@ export function createPostalRoutes({
             const streets = await Street.find(filter, {
                 name: 1, locality: 1, municipality_name: 1, municipality_code: 1,
                 parish_name: 1, parish_code: 1, cp4: 1, sources: 1, address_count: 1
-            }).sort({ address_count: -1, name: 1 }).limit(limit).lean()
+            }).sort({ address_count: -1, name: 1, _id: 1 }).limit(limit).lean()
             return postalEnvelope({
                 query: q,
                 data: streets.map(s => ({
@@ -231,7 +246,7 @@ export function createPostalRoutes({
                 return reply.code(400).send({ error: 'Provide municipality, parish, district or cp4' })
             }
             const [docs, total] = await Promise.all([
-                Street.find(filter).sort({ name: 1 }).skip(skip).limit(limit).lean(),
+                Street.find(filter).sort({ name: 1, _id: 1 }).skip(skip).limit(limit).lean(),
                 Street.countDocuments(filter)
             ])
             return paged(docs.map(publicStreet), { page, limit, total })
@@ -245,7 +260,7 @@ export function createPostalRoutes({
             if (extra.district_code) filter.district_code = extra.district_code
             if (extra.cp4) filter.cp4 = extra.cp4
             const [docs, total] = await Promise.all([
-                Locality.find(filter).sort({ name: 1 }).skip(skip).limit(limit).lean(),
+                Locality.find(filter).sort({ name: 1, _id: 1 }).skip(skip).limit(limit).lean(),
                 Locality.countDocuments(filter)
             ])
             return paged(docs.map(publicLocality), { page, limit, total })
@@ -258,7 +273,7 @@ export function createPostalRoutes({
                 Parish.find(filter, {
                     _id: 0, name: 1, municipality: 1, district: 1,
                     codigoine: 1, municipality_code: 1, district_code: 1
-                }).sort({ name: 1 }).skip(skip).limit(limit).lean(),
+                }).sort({ name: 1, _id: 1 }).skip(skip).limit(limit).lean(),
                 Parish.countDocuments(filter)
             ])
             return paged(docs.map(publicParish), {

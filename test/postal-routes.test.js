@@ -190,4 +190,41 @@ describe('postal HTTP routes', () => {
         const res = await ctx.app.inject({ method: 'GET', url: '/geo/postal/6230-292' })
         assert.equal(res.statusCode, 404)
     })
+
+    it('search pages stably by street then _id', async () => {
+        const Address = createMemoryModel([
+            sampleAddress({ id: 'b', street: 'Rua da Boavista', street_norm: 'rua da boavista' }),
+            sampleAddress({ id: 'a', street: 'Rua da Boavista', street_norm: 'rua da boavista' }),
+            sampleAddress({ id: 'c', street: 'Rua da Boavista', street_norm: 'rua da boavista' })
+        ])
+        const OsmAddress = createMemoryModel([])
+        const app = await buildApp({
+            logger: false,
+            routes: createRoutes({
+                cache: createCache({ maxEntries: 10, maxBytes: 10_000, maxValueBytes: 8_000 }),
+                District: createMemoryModel([]),
+                Municipality: createMemoryModel([]),
+                Parish: createMemoryModel([]),
+                fetchImpl: async () => ({ ok: false })
+            }),
+            postalRoutes: createPostalRoutes({
+                Address,
+                OsmAddress,
+                Street: createMemoryModel([]),
+                Locality: createMemoryModel([]),
+                Parish: createMemoryModel([]),
+                SyncState: createMemoryModel([])
+            })
+        })
+        const page1 = await app.inject({ method: 'GET', url: '/postal/search?q=boavista&limit=2&page=1' })
+        const page2 = await app.inject({ method: 'GET', url: '/postal/search?q=boavista&limit=2&page=2' })
+        const ids1 = page1.json().data.map(d => d.id)
+        const ids2 = page2.json().data.map(d => d.id)
+        assert.deepEqual(ids1, ['a', 'b'])
+        assert.deepEqual(ids2, ['c'])
+        assert.equal(ids1.some(id => ids2.includes(id)), false)
+        const meta = await app.inject({ method: 'GET', url: '/postal/meta' })
+        assert.equal(meta.json().ingest_enabled, false)
+        await app.close()
+    })
 })

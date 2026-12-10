@@ -93,6 +93,17 @@ Tests (`npm test`) use in-memory stubs. They never connect to MongoDB. `NODE_ENV
 - **Startup (CAOP):** if the newest `synced_at` (district / municipality / parish) is older than `SYNC_STARTUP_MAX_AGE_HOURS` (24), ingest runs on boot. Daily cron is `45 4 * * *` Europe/Lisbon. `/geo/meta` `last_sync` is the newest of those three (district geometry can stay 7 days; parishes refresh every run).
 - **Postal / streets:** off by default (`POSTAL_INGEST_ENABLED=true` to arm). Monthly `POSTAL_SYNC_CRON` (`20 5 1 * *`). Streams INE BNM GML (INSPIRE ATOM; retries on 500, does not block OSM) and Geofabrik Portugal **PBF** (`europe/portugal/portugal-latest.osm.pbf`, ~411 MB; `.osm.bz2` is 404). Never loads the file whole. OSM stays in `osm_addresses` (ODbL). Street/locality counts are recalculated per generation (`$set`, orphans dropped). If ingest is off, `/postal/*` returns empty lists and `/postal/meta` says there is no data.
 
+## Disk / Mongo (production estimate)
+
+| Dataset | Order of magnitude | BSON + indexes (estimate) |
+| --- | --- | --- |
+| INE BNM (Continente) | ~5–6 million addresses | **4–8 GB** |
+| OSM Portugal `addr:*` | ~0.6–1 million | **0.5–1.5 GB** |
+| Streets + localities rollups | few hundred thousand | **< 0.5 GB** |
+| CAOP districts/municipalities/parishes | already present | ~0.1–0.5 GB with GeoJSON |
+
+Plan **~8–12 GB** Mongo data files plus OSM/BNM download scratch under `POSTAL_TMP_DIR`. Confirm with DevOps before setting `POSTAL_INGEST_ENABLED=true`.
+
 ## Memory
 
 Observed production peak before 1.1.0: **308 MiB** RSS vs `max_memory_restart` 300M, after a restart that immediately ran a full ingest.

@@ -56,6 +56,7 @@ const streetSchema = new mongoose.Schema({
     cp4: { type: String, index: true },
     address_count: { type: Number, default: 0 },
     sources: [{ type: String }],
+    source: { type: String, index: true },
     generation: { type: String, index: true },
     synced_at: { type: Date, default: Date.now }
 }, { collection: 'streets' })
@@ -72,6 +73,7 @@ const localitySchema = new mongoose.Schema({
     cp4: { type: String, index: true },
     address_count: { type: Number, default: 0 },
     sources: [{ type: String }],
+    source: { type: String, index: true },
     generation: { type: String, index: true },
     synced_at: { type: Date, default: Date.now }
 }, { collection: 'localities' })
