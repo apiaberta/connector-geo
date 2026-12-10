@@ -60,13 +60,12 @@ export function parseParishEntry(entry, syncedAt, knownMunicipalities = []) {
     if (!entry || typeof entry !== 'object') return null
     const name = entry.freguesia || entry.Freguesia || entry.name || null
     if (!name) return null
-    const split = splitParishLabel(name, knownMunicipalities)
     const dicofre = codesFromDicofre(
         entry.dtmnfr || entry.codigoine || entry.Dicofre || entry.dicofre
     )
     return {
-        name: split?.name || name,
-        municipality: entry.municipio || entry.Municipio || split?.municipality || null,
+        name: String(name).trim(),
+        municipality: entry.municipio || entry.Municipio || entry.municipality || null,
         district:     entry.distrito || entry.Distrito || entry.distrito_ilha || null,
         codigoine:    dicofre.codigoine,
         municipality_code: dicofre.municipality_code || municipalityCode(entry.municipality_code),
@@ -75,6 +74,65 @@ export function parseParishEntry(entry, syncedAt, knownMunicipalities = []) {
         synced_at:    syncedAt,
         source:       entry.source || 'geoapi.pt'
     }
+}
+
+function overlayParish(target, source) {
+    if (!target || !source) return target
+    if (source.codigoine) target.codigoine = source.codigoine
+    if (source.municipality_code) {
+        target.municipality_code = target.municipality_code || source.municipality_code
+    }
+    if (source.district_code) {
+        target.district_code = target.district_code || source.district_code
+    }
+    if (source.area_ha != null) target.area_ha = source.area_ha
+    if (source.district && !target.district) target.district = source.district
+    if (source.source) target.source = source.source
+    return target
+}
+
+/** geoapi.pt is the source list. Overlay DGT CAOP by DICOFRE, else name+municipality. Skip unmatched CAOP. */
+export function mergeParishSources(geoapiDocs = [], caopDocs = []) {
+    const docs = []
+    const byCode = new Map()
+    const byNameMuni = new Map()
+
+    function remember(doc) {
+        if (doc.codigoine) byCode.set(doc.codigoine, doc)
+        if (doc.name && doc.municipality) {
+            byNameMuni.set(parishNameMuniKey(doc.name, doc.municipality), doc)
+        }
+    }
+
+    function findMatch(doc) {
+        if (doc.codigoine && byCode.has(doc.codigoine)) return byCode.get(doc.codigoine)
+        if (doc.name && doc.municipality) {
+            return byNameMuni.get(parishNameMuniKey(doc.name, doc.municipality)) || null
+        }
+        return null
+    }
+
+    for (const geo of geoapiDocs) {
+        if (!geo) continue
+        const existing = findMatch(geo)
+        if (existing) {
+            overlayParish(existing, geo)
+            remember(existing)
+            continue
+        }
+        docs.push(geo)
+        remember(geo)
+    }
+
+    for (const caop of caopDocs) {
+        if (!caop) continue
+        const existing = findMatch(caop)
+        if (existing) {
+            overlayParish(existing, caop)
+            remember(existing)
+        }
+    }
+    return docs
 }
 
 export function linkParishToMunicipality(doc, municipalitiesByName, municipalitiesByCode) {
@@ -464,19 +522,14 @@ export async function syncParishes(overrides = {}) {
     const knownNames = municipalities.map(row => row.name).filter(Boolean)
     const data = await get(`${geoBase}/freguesias?json=1`)
     const entries = Array.isArray(data) ? data : []
-    const geoapiDocs = entries.map(p => parseParishEntry(p, now, knownNames)).filter(Boolean)
-
-    const seen = new Set()
-    const docs = []
-    for (const raw of [...caopDocs, ...geoapiDocs]) {
-        const doc = linkParishToMunicipality(raw, municipalitiesByName, municipalitiesByCode)
-        const nameKey = `${foldName(doc.name)}|${foldName(doc.municipality)}`
-        if (doc.codigoine && seen.has(doc.codigoine)) continue
-        if (seen.has(nameKey)) continue
-        if (doc.codigoine) seen.add(doc.codigoine)
-        seen.add(nameKey)
-        docs.push(doc)
-    }
+    const geoapiDocs = entries
+        .map(p => parseParishEntry(p, now, knownNames))
+        .filter(Boolean)
+        .map(doc => linkParishToMunicipality(doc, municipalitiesByName, municipalitiesByCode))
+    const caopLinked = caopDocs.map(doc =>
+        linkParishToMunicipality(doc, municipalitiesByName, municipalitiesByCode)
+    )
+    const docs = mergeParishSources(geoapiDocs, caopLinked)
 
     let existing = []
     if (typeof Par.find === 'function') {

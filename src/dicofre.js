@@ -133,7 +133,17 @@ export function isLegacyParishDuplicate(row, keep) {
     const foldedName = foldName(row.name)
     if (keep.labels.has(foldedName)) return true
     if (row.municipality != null && row.municipality !== '') {
-        return keep.nameMuni.has(parishNameMuniKey(row.name, row.municipality))
+        if (keep.nameMuni.has(parishNameMuniKey(row.name, row.municipality))) return true
+        const rowMuni = foldName(row.municipality)
+        const rowName = foldName(row.name)
+        for (const key of keep.nameMuni) {
+            const sep = key.lastIndexOf('|')
+            if (sep < 0) continue
+            const keepName = key.slice(0, sep)
+            const keepMuni = key.slice(sep + 1)
+            if (keepMuni === rowMuni && keepName.startsWith(`${rowName} (`)) return true
+        }
+        return false
     }
     return false
 }

@@ -61,6 +61,26 @@ describe('sync helpers', () => {
         assert.equal(obj.codigoine, '080709')
         assert.equal(obj.municipality_code, '0807')
         assert.equal(obj.district_code, '08')
+        const ilhavo = parseParishEntry({
+            freguesia: 'Ílhavo (São Salvador)',
+            municipio: 'Ílhavo',
+            dtmnfr: '010902',
+            source: 'dgt-caop2025'
+        }, at)
+        assert.equal(ilhavo.name, 'Ílhavo (São Salvador)')
+        assert.equal(ilhavo.municipality, 'Ílhavo')
+        assert.equal(ilhavo.codigoine, '010902')
+        const beja = parseParishEntry({
+            freguesia: 'União das freguesias de Beja (Salvador e Santa Maria da Feira)',
+            municipio: 'Beja',
+            dtmnfr: '020505',
+            source: 'dgt-caop2025'
+        }, at)
+        assert.equal(
+            beja.name,
+            'União das freguesias de Beja (Salvador e Santa Maria da Feira)'
+        )
+        assert.equal(beja.municipality, 'Beja')
     })
 
     it('isFresh compares against the refresh cutoff', () => {
@@ -362,6 +382,90 @@ describe('syncParishes', () => {
         assert.equal(Parish.store.some(p => /\(/.test(p.name) && p.municipality == null), false)
         assert.ok(Parish.store.find(p => p.name === 'Cabouco' && p.municipality === 'Lagoa (Açores)'))
         assert.ok(Parish.store.find(p => p.name === 'Oliveira do Castelo' && p.municipality === 'Guimarães'))
+    })
+
+    it('keeps DGT parish names with parentheses and does not duplicate geoapi', async () => {
+        const Parish = createMemoryModel([
+            { name: 'Ílhavo', municipality: 'Ílhavo' },
+            { name: 'União das freguesias de Beja', municipality: 'Beja' }
+        ])
+        const Municipality = createMemoryModel([
+            { name: 'Ílhavo', slug: 'ilhavo', codigoine: '0109', district: 'Aveiro' },
+            { name: 'Beja', slug: 'beja', codigoine: '0205', district: 'Beja' },
+            { name: 'Lagoa (Açores)', slug: 'lagoa-acores', codigoine: '4201', district: 'Ilha de São Miguel' },
+            { name: 'Lagoa', slug: 'lagoa', codigoine: '0806', district: 'Faro' }
+        ])
+        const geoapi = [
+            'Ílhavo (São Salvador) (Ílhavo)',
+            'União das freguesias de Beja (Salvador e Santa Maria da Feira) (Beja)',
+            'Cabouco (Lagoa (Açores))',
+            'Parchal (Lagoa)'
+        ]
+        const r = await syncParishes({
+            Parish,
+            Municipality,
+            now: new Date('2026-12-10T00:00:00Z'),
+            parishBatch: 50,
+            fetchJSON: async (url) => {
+                if (url.includes('/collections/freguesias/items')) {
+                    return {
+                        numberMatched: 3,
+                        features: [
+                            {
+                                properties: {
+                                    dtmnfr: '010902',
+                                    freguesia: 'Ílhavo (São Salvador)',
+                                    municipio: 'Ílhavo',
+                                    distrito_ilha: 'Aveiro'
+                                }
+                            },
+                            {
+                                properties: {
+                                    dtmnfr: '020505',
+                                    freguesia: 'União das freguesias de Beja (Salvador e Santa Maria da Feira)',
+                                    municipio: 'Beja',
+                                    distrito_ilha: 'Beja'
+                                }
+                            },
+                            {
+                                properties: {
+                                    dtmnfr: '080609',
+                                    freguesia: 'Parchal',
+                                    municipio: 'Lagoa',
+                                    distrito_ilha: 'Faro'
+                                }
+                            },
+                            {
+                                properties: {
+                                    dtmnfr: '999999',
+                                    freguesia: 'Só na CAOP',
+                                    municipio: 'Ílhavo'
+                                }
+                            }
+                        ]
+                    }
+                }
+                if (url.includes('/freguesias')) return geoapi
+                throw new Error(`unexpected ${url}`)
+            }
+        })
+        assert.equal(r.geoapi, 4)
+        assert.equal(r.caop, 4)
+        assert.equal(Parish.store.length, 4)
+        const ilhavo = Parish.store.find(p => p.codigoine === '010902')
+        assert.equal(ilhavo.name, 'Ílhavo (São Salvador)')
+        assert.equal(ilhavo.municipality, 'Ílhavo')
+        const beja = Parish.store.find(p => p.codigoine === '020505')
+        assert.equal(
+            beja.name,
+            'União das freguesias de Beja (Salvador e Santa Maria da Feira)'
+        )
+        assert.equal(beja.municipality, 'Beja')
+        const cabouco = Parish.store.find(p => p.name === 'Cabouco')
+        assert.equal(cabouco.municipality, 'Lagoa (Açores)')
+        assert.equal(Parish.store.filter(p => p.name === 'Ílhavo').length, 0)
+        assert.equal(Parish.store.filter(p => p.name === 'União das freguesias de Beja').length, 0)
+        assert.equal(Parish.store.some(p => p.name === 'Só na CAOP'), false)
     })
 
     it('keeps previous INE codes when CAOP is unavailable', async () => {

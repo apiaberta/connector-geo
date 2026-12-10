@@ -98,4 +98,31 @@ describe('dicofre', () => {
         assert.equal(isLegacyParishDuplicate({ name: 'Ghost Parish', municipality: null }, keep), false)
         assert.equal(isLegacyParishDuplicate(current[0], keep), false)
     })
+
+    it('treats DGT-truncated names as duplicates of the full parish name', () => {
+        const keep = parishKeepKeys([
+            { name: 'Ílhavo (São Salvador)', municipality: 'Ílhavo' },
+            {
+                name: 'União das freguesias de Beja (Salvador e Santa Maria da Feira)',
+                municipality: 'Beja'
+            },
+            { name: 'Cabouco', municipality: 'Lagoa (Açores)' }
+        ])
+        assert.equal(isLegacyParishDuplicate(
+            { name: 'Ílhavo', municipality: 'Ílhavo' },
+            keep
+        ), true)
+        assert.equal(isLegacyParishDuplicate(
+            { name: 'União das freguesias de Beja', municipality: 'Beja' },
+            keep
+        ), true)
+        assert.equal(isLegacyParishDuplicate(
+            { name: 'Cabouco', municipality: 'Lagoa (Açores)' },
+            keep
+        ), false)
+        assert.equal(isLegacyParishDuplicate(
+            { name: 'Parchal', municipality: 'Lagoa' },
+            keep
+        ), false)
+    })
 })
