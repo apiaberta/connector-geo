@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { District } from './models/District.js'
 import { Municipality } from './models/Municipality.js'
 import { Parish } from './models/Parish.js'
@@ -7,12 +8,11 @@ import {
     codesFromDicofre,
     districtCode,
     foldName,
-    isLegacyParishDuplicate,
     municipalityCode,
-    parishKeepKeys,
-    parishLabelKey,
     parishNameMuniKey,
-    splitParishLabel
+    parishStableKey,
+    splitParishLabel,
+    stampParishIdentity
 } from './dicofre.js'
 import {
     CAOP_API_BASE,
@@ -91,24 +91,17 @@ function overlayParish(target, source) {
     return target
 }
 
-/** geoapi.pt is the source list. Overlay DGT CAOP by DICOFRE, else name+municipality. Skip unmatched CAOP. */
+/** geoapi.pt is the source list. Overlay DGT CAOP by parish_key (name+municipality). Skip unmatched CAOP. */
 export function mergeParishSources(geoapiDocs = [], caopDocs = []) {
     const docs = []
-    const byCode = new Map()
-    const byNameMuni = new Map()
+    const byKey = new Map()
 
     function remember(doc) {
-        if (doc.codigoine) byCode.set(doc.codigoine, doc)
-        if (doc.name && doc.municipality) {
-            byNameMuni.set(parishNameMuniKey(doc.name, doc.municipality), doc)
-        }
+        if (doc.parish_key) byKey.set(doc.parish_key, doc)
     }
 
     function findMatch(doc) {
-        if (doc.codigoine && byCode.has(doc.codigoine)) return byCode.get(doc.codigoine)
-        if (doc.name && doc.municipality) {
-            return byNameMuni.get(parishNameMuniKey(doc.name, doc.municipality)) || null
-        }
+        if (doc.parish_key && byKey.has(doc.parish_key)) return byKey.get(doc.parish_key)
         return null
     }
 
@@ -446,21 +439,15 @@ export async function syncMunicipalities(overrides = {}) {
 }
 
 function applyExistingIneCodes(docs, existing) {
-    const byNameMuni = new Map()
-    const byLabel = new Map()
+    const byKey = new Map()
     for (const row of existing || []) {
         if (!row?.codigoine) continue
-        if (row.name && row.municipality) {
-            byNameMuni.set(parishNameMuniKey(row.name, row.municipality), row)
-            byLabel.set(parishLabelKey(row.name, row.municipality), row)
-        }
-        if (row.name) byLabel.set(foldName(row.name), row)
+        const key = row.parish_key || parishStableKey(row.name, row.municipality, row.municipality_code)
+        if (key && !byKey.has(key)) byKey.set(key, row)
     }
     for (const doc of docs) {
         if (doc.codigoine) continue
-        const prev = byNameMuni.get(parishNameMuniKey(doc.name, doc.municipality))
-            || byLabel.get(parishLabelKey(doc.name, doc.municipality))
-            || byLabel.get(foldName(doc.name))
+        const prev = doc.parish_key && byKey.get(doc.parish_key)
         if (!prev) continue
         doc.codigoine = prev.codigoine
         doc.municipality_code = doc.municipality_code || prev.municipality_code
@@ -468,17 +455,40 @@ function applyExistingIneCodes(docs, existing) {
     }
 }
 
-function parishWriteOp(doc) {
+function indexExistingParishes(existing) {
+    const byKey = new Map()
+    const byNameMuni = new Map()
+    for (const row of existing || []) {
+        const key = row.parish_key || parishStableKey(row.name, row.municipality, row.municipality_code)
+        if (key && !byKey.has(key)) byKey.set(key, row)
+        if (row.name && row.municipality) {
+            const nm = parishNameMuniKey(row.name, row.municipality)
+            if (!byNameMuni.has(nm)) byNameMuni.set(nm, row)
+        }
+    }
+    return { byKey, byNameMuni }
+}
+
+function parishWriteFilter(doc, existingIndex) {
+    const keyed = doc.parish_key && existingIndex.byKey.get(doc.parish_key)
+    const named = existingIndex.byNameMuni.get(parishNameMuniKey(doc.name, doc.municipality))
+    const row = keyed || named
+    if (row) {
+        if (row._id != null) return { _id: row._id }
+        if (row.parish_key) return { parish_key: row.parish_key }
+        return { name: row.name, municipality: row.municipality }
+    }
+    return { parish_key: doc.parish_key }
+}
+
+function parishWriteOp(doc, existingIndex) {
     const $set = { ...doc }
     for (const key of Object.keys($set)) {
         if ($set[key] == null) delete $set[key]
     }
-    const filter = doc.codigoine
-        ? { codigoine: doc.codigoine }
-        : { name: doc.name, municipality: doc.municipality }
     return {
         updateOne: {
-            filter,
+            filter: parishWriteFilter(doc, existingIndex),
             update: { $set },
             upsert: true
         }
@@ -498,6 +508,7 @@ export async function syncParishes(overrides = {}) {
         sleepFn,
         caopAttempts
     } = deps(overrides)
+    const syncId = overrides.syncId || randomUUID()
     console.log('[sync] Fetching parishes...')
 
     const municipalities = await Muni.find({}, { name: 1, district: 1, codigoine: 1 }).lean()
@@ -520,55 +531,88 @@ export async function syncParishes(overrides = {}) {
     }
 
     const knownNames = municipalities.map(row => row.name).filter(Boolean)
-    const data = await get(`${geoBase}/freguesias?json=1`)
-    const entries = Array.isArray(data) ? data : []
+    let entries = []
+    let geoapiComplete = false
+    try {
+        const data = await get(`${geoBase}/freguesias?json=1`)
+        if (Array.isArray(data) && data.length > 0) {
+            entries = data
+            geoapiComplete = true
+        } else {
+            console.error('[sync] geoapi parishes missing or empty — skip prune')
+        }
+    } catch (err) {
+        console.error('[sync] geoapi parishes failed:', err.message)
+        throw err
+    }
+
+    if (!geoapiComplete) {
+        return {
+            upserted: 0,
+            removedLegacy: 0,
+            removedStale: 0,
+            caop: caopDocs.length,
+            geoapi: 0,
+            geoapiComplete: false,
+            syncId
+        }
+    }
+
     const geoapiDocs = entries
         .map(p => parseParishEntry(p, now, knownNames))
         .filter(Boolean)
-        .map(doc => linkParishToMunicipality(doc, municipalitiesByName, municipalitiesByCode))
-    const caopLinked = caopDocs.map(doc =>
-        linkParishToMunicipality(doc, municipalitiesByName, municipalitiesByCode)
-    )
+        .map(doc => stampParishIdentity(
+            linkParishToMunicipality(doc, municipalitiesByName, municipalitiesByCode)
+        ))
+        .filter(doc => doc.parish_key)
+    const caopLinked = caopDocs
+        .map(doc => stampParishIdentity(
+            linkParishToMunicipality(doc, municipalitiesByName, municipalitiesByCode)
+        ))
+        .filter(doc => doc.parish_key)
     const docs = mergeParishSources(geoapiDocs, caopLinked)
+    for (const doc of docs) {
+        doc.sync_id = syncId
+        stampParishIdentity(doc)
+    }
 
     let existing = []
     if (typeof Par.find === 'function') {
         existing = await Par.find({}, {
-            name: 1, municipality: 1, codigoine: 1, municipality_code: 1, district_code: 1
+            name: 1, municipality: 1, parish_key: 1, codigoine: 1,
+            municipality_code: 1, district_code: 1
         }).lean()
         if (!Array.isArray(existing)) existing = []
         applyExistingIneCodes(docs, existing)
     }
+    const existingIndex = indexExistingParishes(existing)
 
     let upserted = 0
     for (let i = 0; i < docs.length; i += parishBatch) {
-        const batch = docs.slice(i, i + parishBatch)
-        const ops = batch.map(parishWriteOp)
+        const batch = docs.slice(i, i + parishBatch).filter(doc => doc.parish_key)
+        const ops = batch.map(doc => parishWriteOp(doc, existingIndex))
         if (ops.length) {
             await Par.bulkWrite(ops, { ordered: false })
             upserted += ops.length
         }
     }
 
-    let removedLegacy = 0
-    if (typeof Par.deleteMany === 'function' && docs.length) {
-        const keep = parishKeepKeys(docs)
-        if (!existing.length && typeof Par.find === 'function') {
-            existing = await Par.find({}, { name: 1, municipality: 1, codigoine: 1 }).lean()
-            if (!Array.isArray(existing)) existing = []
-        }
-        for (const row of existing) {
-            if (!isLegacyParishDuplicate(row, keep)) continue
-            const filter = row._id != null
-                ? { _id: row._id }
-                : { name: row.name, municipality: row.municipality }
-            const result = await Par.deleteMany(filter)
-            removedLegacy += result?.deletedCount || 0
-        }
+    let removedStale = 0
+    if (typeof Par.deleteMany === 'function' && geoapiComplete) {
+        const result = await Par.deleteMany({ sync_id: { $ne: syncId } })
+        removedStale = result?.deletedCount || 0
     }
 
-    console.log(`[sync] Parishes: ${upserted} upserted, ${removedLegacy} legacy unlinked rows removed`)
-    return { upserted, removedLegacy, caop: caopDocs.length, geoapi: geoapiDocs.length }
+    console.log(`[sync] Parishes: ${upserted} upserted, ${removedStale} stale rows removed`)
+    return {
+        upserted,
+        removedLegacy: removedStale,
+        removedStale,
+        caop: caopDocs.length,
+        geoapi: geoapiDocs.length,
+        geoapiComplete,
+        syncId
+    }
 }
 
 let inflight = null

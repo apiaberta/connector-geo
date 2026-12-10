@@ -292,7 +292,7 @@ describe('syncParishes', () => {
         assert.ok(urls.every(u => !/geometry(?!.*skip)/i.test(u) || /skipGeometry=true/.test(u)))
     })
 
-    it('keeps Lagoa (Açores) parishes and does not delete unreplaced unlinked rows', async () => {
+    it('keeps Lagoa (Açores) parishes and prunes unlinked rows after a complete geoapi fetch', async () => {
         const Parish = createMemoryModel([
             { name: 'Cabouco (Lagoa (Açores))', municipality: null, district: null },
             { name: 'Ghost Parish', municipality: null, district: null }
@@ -323,8 +323,9 @@ describe('syncParishes', () => {
         assert.ok(parchal)
         assert.equal(parchal.municipality, 'Lagoa')
         assert.equal(parchal.municipality_code, '0806')
-        assert.ok(Parish.store.find(p => p.name === 'Ghost Parish' && p.municipality == null))
-        assert.equal(r.removedLegacy, 1)
+        assert.equal(Parish.store.some(p => p.name === 'Ghost Parish'), false)
+        assert.equal(r.removedStale, 2)
+        assert.equal(Parish.store.length, 2)
         assert.equal(Parish.store.some(p => p.name === 'Cabouco (Lagoa (Açores))' && p.municipality == null), false)
     })
 
@@ -502,6 +503,181 @@ describe('syncParishes', () => {
         const capote = Parish.store.find(p => p.name === 'Capote')
         assert.equal(capote.codigoine, '050403')
         assert.equal(capote.municipality_code, '0504')
+    })
+
+    it('does not prune when geoapi fails', async () => {
+        const Parish = createMemoryModel([
+            { name: 'Keep Me', municipality: 'Fundão', sync_id: 'old' }
+        ])
+        await assert.rejects(() => syncParishes({
+            Parish,
+            Municipality: createMemoryModel([]),
+            now: new Date('2026-12-10T00:00:00Z'),
+            fetchJSON: async (url) => {
+                if (url.includes('/collections/freguesias/items')) return { features: [] }
+                throw new Error('HTTP 500 for geoapi')
+            }
+        }))
+        assert.equal(Parish.store.length, 1)
+        assert.equal(Parish.store[0].name, 'Keep Me')
+    })
+
+    it('does not prune when geoapi returns an empty list', async () => {
+        const Parish = createMemoryModel([
+            { name: 'Keep Me', municipality: 'Fundão', sync_id: 'old' }
+        ])
+        const r = await syncParishes({
+            Parish,
+            Municipality: createMemoryModel([]),
+            now: new Date('2026-12-10T00:00:00Z'),
+            fetchJSON: async (url) => {
+                if (url.includes('/collections/freguesias/items')) return { features: [] }
+                if (url.includes('/freguesias')) return []
+                throw new Error(`unexpected ${url}`)
+            }
+        })
+        assert.equal(r.geoapiComplete, false)
+        assert.equal(Parish.store.length, 1)
+        assert.equal(Parish.store[0].name, 'Keep Me')
+    })
+})
+
+describe('parish sync idempotency', () => {
+    const geoapi = [
+        'Arcozelo (Barcelos)',
+        'Arcozelo (Vila Nova de Gaia)',
+        'Cabouco (Lagoa (Açores))',
+        'Parchal (Lagoa)',
+        'Ílhavo (São Salvador) (Ílhavo)',
+        'União das freguesias de Beja (Salvador e Santa Maria da Feira) (Beja)',
+        'Capote (Fundão)'
+    ]
+    const municipalities = [
+        { name: 'Barcelos', slug: 'barcelos', codigoine: '0303', district: 'Braga' },
+        { name: 'Vila Nova de Gaia', slug: 'vila-nova-de-gaia', codigoine: '1317', district: 'Porto' },
+        { name: 'Lagoa (Açores)', slug: 'lagoa-acores', codigoine: '4201', district: 'Ilha de São Miguel' },
+        { name: 'Lagoa', slug: 'lagoa', codigoine: '0806', district: 'Faro' },
+        { name: 'Ílhavo', slug: 'ilhavo', codigoine: '0109', district: 'Aveiro' },
+        { name: 'Beja', slug: 'beja', codigoine: '0205', district: 'Beja' },
+        { name: 'Fundão', slug: 'fundao', codigoine: '0504', district: 'Castelo Branco' }
+    ]
+    const caop = [
+        { dtmnfr: '030306', freguesia: 'Arcozelo', municipio: 'Barcelos' },
+        { dtmnfr: '131702', freguesia: 'Arcozelo', municipio: 'Vila Nova de Gaia' },
+        { dtmnfr: '080609', freguesia: 'Parchal', municipio: 'Lagoa' },
+        { dtmnfr: '010902', freguesia: 'Ílhavo (São Salvador)', municipio: 'Ílhavo' },
+        { dtmnfr: '020505', freguesia: 'União das freguesias de Beja (Salvador e Santa Maria da Feira)', municipio: 'Beja' },
+        { dtmnfr: '050403', freguesia: 'Capote', municipio: 'Fundão' },
+        { dtmnfr: '999999', freguesia: 'Só na CAOP', municipio: 'Ílhavo' }
+    ]
+    const ine = {
+        'Arcozelo\0Barcelos': '030306',
+        'Arcozelo\0Vila Nova de Gaia': '131702',
+        'Parchal\0Lagoa': '080609',
+        'Ílhavo (São Salvador)\0Ílhavo': '010902',
+        'União das freguesias de Beja (Salvador e Santa Maria da Feira)\0Beja': '020505',
+        'Capote\0Fundão': '050403'
+    }
+
+    function parishFetch(dgt) {
+        return async (url) => {
+            if (url.includes('/collections/freguesias/items')) {
+                if (!dgt) {
+                    const err = new Error('HTTP 429 for CAOP')
+                    err.status = 429
+                    err.retryAfter = '0'
+                    throw err
+                }
+                return {
+                    numberMatched: caop.length,
+                    features: caop.map(properties => ({ properties })),
+                    links: []
+                }
+            }
+            if (url.includes('/freguesias')) return geoapi
+            throw new Error(`unexpected ${url}`)
+        }
+    }
+
+    async function runOnce(Parish, dgt, now = new Date('2026-12-10T00:00:00Z')) {
+        return syncParishes({
+            Parish,
+            Municipality: createMemoryModel(municipalities),
+            now,
+            parishBatch: 50,
+            fetchJSON: parishFetch(dgt),
+            sleepFn: async () => {},
+            caopAttempts: dgt ? 2 : 1
+        })
+    }
+
+    function assertSnapshot(store, { expectIne }) {
+        assert.equal(store.length, geoapi.length, 'total must equal the geoapi source')
+        const pairs = store.map(p => `${p.name}\0${p.municipality}`)
+        assert.equal(new Set(pairs).size, store.length, '0 name+municipality duplicates')
+        const keys = store.map(p => p.parish_key).filter(Boolean)
+        assert.equal(keys.length, store.length)
+        assert.equal(new Set(keys).size, keys.length, '0 parish_key duplicates')
+        for (const label of geoapi) {
+            const parsed = parseParishEntry(label, new Date(), municipalities.map(m => m.name))
+            const row = store.find(p => p.name === parsed.name && p.municipality === parsed.municipality)
+            assert.ok(row, `missing ${parsed.name} (${parsed.municipality})`)
+        }
+        assert.equal(store.filter(p => p.name === 'Arcozelo' && p.municipality === 'Barcelos').length, 1)
+        assert.equal(store.filter(p => p.name === 'Arcozelo' && p.municipality === 'Vila Nova de Gaia').length, 1)
+        assert.equal(store.filter(p => p.name === 'Só na CAOP').length, 0)
+        const cabouco = store.find(p => p.name === 'Cabouco')
+        assert.equal(cabouco.municipality, 'Lagoa (Açores)')
+        if (expectIne) {
+            for (const [pair, code] of Object.entries(ine)) {
+                const [name, muni] = pair.split('\0')
+                const row = store.find(p => p.name === name && p.municipality === muni)
+                assert.equal(row.codigoine, code, pair)
+            }
+        }
+    }
+
+    it('DGT then DGT keeps homonyms and INE codes', async () => {
+        const Parish = createMemoryModel([])
+        await runOnce(Parish, true)
+        assertSnapshot(Parish.store, { expectIne: true })
+        await runOnce(Parish, true, new Date('2026-12-11T00:00:00Z'))
+        assertSnapshot(Parish.store, { expectIne: true })
+    })
+
+    it('DGT then no DGT keeps the same rows and previous INE codes', async () => {
+        const Parish = createMemoryModel([])
+        await runOnce(Parish, true)
+        assertSnapshot(Parish.store, { expectIne: true })
+        await runOnce(Parish, false, new Date('2026-12-11T00:00:00Z'))
+        assertSnapshot(Parish.store, { expectIne: true })
+    })
+
+    it('no DGT then DGT does not duplicate when INE codes arrive', async () => {
+        const Parish = createMemoryModel([])
+        await runOnce(Parish, false)
+        assertSnapshot(Parish.store, { expectIne: false })
+        assert.equal(Parish.store.every(p => !p.codigoine), true)
+        await runOnce(Parish, true, new Date('2026-12-11T00:00:00Z'))
+        assertSnapshot(Parish.store, { expectIne: true })
+    })
+
+    it('no DGT then no DGT stays equal to the source', async () => {
+        const Parish = createMemoryModel([])
+        await runOnce(Parish, false)
+        assertSnapshot(Parish.store, { expectIne: false })
+        await runOnce(Parish, false, new Date('2026-12-11T00:00:00Z'))
+        assertSnapshot(Parish.store, { expectIne: false })
+    })
+
+    it('DGT / no DGT / DGT alternating stays idempotent', async () => {
+        const Parish = createMemoryModel([])
+        await runOnce(Parish, true)
+        assertSnapshot(Parish.store, { expectIne: true })
+        await runOnce(Parish, false, new Date('2026-12-11T00:00:00Z'))
+        assertSnapshot(Parish.store, { expectIne: true })
+        await runOnce(Parish, true, new Date('2026-12-12T00:00:00Z'))
+        assertSnapshot(Parish.store, { expectIne: true })
     })
 })
 

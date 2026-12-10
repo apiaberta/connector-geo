@@ -8,6 +8,7 @@ import {
     municipalityCode,
     parishKeepKeys,
     parishMunicipalityFilter,
+    parishStableKey,
     splitParishLabel
 } from '../src/dicofre.js'
 
@@ -97,6 +98,29 @@ describe('dicofre', () => {
         }
         assert.equal(isLegacyParishDuplicate({ name: 'Ghost Parish', municipality: null }, keep), false)
         assert.equal(isLegacyParishDuplicate(current[0], keep), false)
+    })
+
+    it('builds a stable key from parish name plus municipality code or name', () => {
+        assert.equal(
+            parishStableKey('Arcozelo', 'Barcelos', '0303'),
+            parishStableKey('arcozelo', 'BARCELOS', '303')
+        )
+        assert.notEqual(
+            parishStableKey('Arcozelo', 'Barcelos', '0303'),
+            parishStableKey('Arcozelo', 'Vila Nova de Gaia', '1317')
+        )
+        assert.notEqual(
+            parishStableKey('Cabouco', 'Lagoa (Açores)', '4201'),
+            parishStableKey('Parchal', 'Lagoa', '0806')
+        )
+        assert.equal(
+            parishStableKey('Ílhavo (São Salvador)', 'Ílhavo', '0109'),
+            'ilhavo (sao salvador)|0109'
+        )
+        assert.notEqual(
+            parishStableKey('Ílhavo (São Salvador)', 'Ílhavo', null),
+            parishStableKey('Ílhavo', 'Ílhavo', null)
+        )
     })
 
     it('treats DGT-truncated names as duplicates of the full parish name', () => {

@@ -48,7 +48,7 @@ Tests (`npm test`) use in-memory stubs. They never connect to MongoDB. `NODE_ENV
 - **Full refresh:** `SYNC_FULL=1` (or `runSync({ full: true })`) refetches geometry.
 - Districts are fetched **one at a time** from `/distrito/{name}`. The connector **never** calls `GET /distritos` or `GET /distritos/municipios` (~17 MiB JSON dumps). Names come from a CAOP catalog of 29 districts/islands plus rows already in Mongo.
 - Municipalities: `GET /municipios` (name list, ~4 KiB) then `/municipio/{name}` with concurrency `SYNC_CONCURRENCY` (default 2). Upserts use `updateOne` (no `new: true` round-trip of the stored GeoJSON).
-- Parishes: DGT CAOP 2025 OGC API (`/collections/freguesias/items?skipGeometry=true`, pages of 100, follows `rel=next` until `numberMatched`) then `GET /freguesias` from geoapi.pt (`"Parish (Municipality)"` strings, including nested names like `Cabouco (Lagoa (Açores))`). DGT names are stored as-is (parentheses are part of the parish name; the municipality is a separate field). Match DGT↔geoapi by DICOFRE, else normalised name + municipality. The list is the geoapi.pt set (3259); unmatched CAOP rows are not added. Municipality/district come from DICOFRE and the municipality list (longest-suffix match). After upsert, only **replaced** legacy rows with `municipality: null` are deleted. `bulkWrite` batches of `SYNC_PARISH_BATCH`.
+- Parishes: DGT CAOP 2025 OGC API (`/collections/freguesias/items?skipGeometry=true`, pages of 100, follows `rel=next` until `numberMatched`) then `GET /freguesias` from geoapi.pt (`"Parish (Municipality)"` strings, including nested names like `Cabouco (Lagoa (Açores))`). DGT names are stored as-is (parentheses are part of the parish name; the municipality is a separate field). Each parish has a stable `parish_key` (normalised name + municipality code, else normalised municipality name). Upsert is always by that key; INE/`codigoine` is an attribute looked up by name+municipality, never by name alone (homonyms such as Arcozelo in Barcelos vs Vila Nova de Gaia). Overlay DGT onto the geoapi.pt list by `parish_key`; unmatched CAOP rows are not added. After a **complete** geoapi fetch, rows not touched by this `sync_id` are deleted (legacy unlinked labels and duplicates). If geoapi fails or is empty, nothing is deleted. `bulkWrite` batches of `SYNC_PARISH_BATCH`.
 - **Startup:** if the newest `synced_at` (district / municipality / parish) is older than `SYNC_STARTUP_MAX_AGE_HOURS` (24), ingest runs on boot. Daily cron is `45 4 * * *` Europe/Lisbon. `/geo/meta` `last_sync` is the newest of those three (district geometry can stay 7 days; parishes refresh every run).
 
 ## Memory
@@ -72,7 +72,7 @@ Steady-state RSS should sit with the other small connectors (tens of MiB), with 
 
 - `districts.codigoine` unique
 - `municipalities.codigoine`, `name`, `slug` unique, `district`
-- `parishes.name`, `municipality`, `district`, unique `{ name: 1, municipality: 1 }`, unique sparse `codigoine`, `municipality_code`, `district_code`
+- `parishes.name`, `municipality`, `district`, unique sparse `parish_key` (normalised name + municipality), sparse `codigoine` (not unique — INE is an attribute), `municipality_code`, `district_code`, `sync_id`
 
 A `synced_at` index was considered for the incremental skip and rejected: 29 districts and 308 municipalities fit in a `{ slug, synced_at }` projection without one.
 

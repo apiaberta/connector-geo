@@ -107,6 +107,22 @@ export function parishNameMuniKey(name, municipality) {
     return `${foldName(name)}|${foldName(municipality)}`
 }
 
+/** Stable identity: folded parish name + municipality INE code, else folded municipality name. */
+export function parishStableKey(name, municipality, municipalityCodeValue) {
+    const n = foldName(name)
+    const muni = municipalityCode(municipalityCodeValue) || foldName(municipality)
+    if (!n || !muni) return null
+    return `${n}|${muni}`
+}
+
+export function stampParishIdentity(doc) {
+    if (!doc) return doc
+    doc.name_norm = foldName(doc.name)
+    doc.municipality_norm = foldName(doc.municipality)
+    doc.parish_key = parishStableKey(doc.name, doc.municipality, doc.municipality_code)
+    return doc
+}
+
 export function parishKeepKeys(docs = []) {
     const labels = new Set()
     const nameMuni = new Set()
