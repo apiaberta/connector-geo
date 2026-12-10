@@ -28,15 +28,31 @@ describe('sync helpers', () => {
         assert.deepEqual(extractCoords(null), { lat: null, lng: null })
     })
 
-    it('parseParishEntry keeps string shape used by the public API', () => {
+    it('parseParishEntry takes municipality from the last parenthetical group', () => {
         const at = new Date('2026-11-12T00:00:00Z')
         assert.deepEqual(parseParishEntry('Marvila (Lisboa)', at), {
-            name: 'Marvila (Lisboa)',
-            municipality: null,
+            name: 'Marvila',
+            municipality: 'Lisboa',
             district: null,
-            synced_at: at
+            synced_at: at,
+            source: 'geoapi.pt'
         })
-        assert.equal(parseParishEntry({ Freguesia: 'Sé', Municipio: 'Faro', Distrito: 'Faro' }, at).municipality, 'Faro')
+        const union = parseParishEntry(
+            'União das freguesias de Abrantes (São Vicente e São João) e Alferrarede (Abrantes)',
+            at
+        )
+        assert.equal(union.name, 'União das freguesias de Abrantes (São Vicente e São João) e Alferrarede')
+        assert.equal(union.municipality, 'Abrantes')
+        const obj = parseParishEntry({
+            Freguesia: 'Sé',
+            Municipio: 'Faro',
+            Distrito: 'Faro',
+            Dicofre: '080709'
+        }, at)
+        assert.equal(obj.municipality, 'Faro')
+        assert.equal(obj.codigoine, '080709')
+        assert.equal(obj.municipality_code, '0807')
+        assert.equal(obj.district_code, '08')
     })
 
     it('isFresh compares against the refresh cutoff', () => {
@@ -176,6 +192,7 @@ describe('syncParishes', () => {
         }
         const r = await syncParishes({
             Parish,
+            Municipality: createMemoryModel([]),
             now: new Date('2026-11-12T00:00:00Z'),
             parishBatch: 2,
             fetchJSON: async () => ['A (X)', 'B (Y)', 'C (Z)']
@@ -183,7 +200,68 @@ describe('syncParishes', () => {
         assert.equal(r.upserted, 3)
         assert.equal(writes, 2)
         assert.equal(Parish.store.length, 3)
+        assert.equal(Parish.store[0].municipality, 'X')
         assert.equal(Parish.findOneAndUpdate, undefined)
+    })
+
+    it('links district and DICOFRE codes from municipalities and CAOP 2025', async () => {
+        const Parish = createMemoryModel([
+            { name: 'Capote (Fundão)', municipality: null, district: null }
+        ])
+        const Municipality = createMemoryModel([
+            { name: 'Fundão', slug: 'fundao', codigoine: '0504', district: 'Castelo Branco' }
+        ])
+        const urls = []
+        const fetchJSON = async (url) => {
+            urls.push(url)
+            if (url.includes('/collections/freguesias/items')) {
+                assert.match(url, /skipGeometry=true/)
+                assert.doesNotMatch(url, /geoapi\.pt/)
+                return {
+                    features: [{
+                        properties: {
+                            dtmnfr: '050411',
+                            freguesia: 'Fundão, Valverde, Donas, Aldeia de Joanes e Aldeia Nova do Cabo',
+                            municipio: 'Fundão',
+                            distrito_ilha: 'Castelo Branco',
+                            area_ha: 100
+                        }
+                    }]
+                }
+            }
+            if (url.includes('/freguesias')) {
+                return [
+                    'Capote (Fundão)',
+                    'Fundão, Valverde, Donas, Aldeia de Joanes e Aldeia Nova do Cabo (Fundão)'
+                ]
+            }
+            throw new Error(`unexpected ${url}`)
+        }
+
+        const r = await syncParishes({
+            Parish,
+            Municipality,
+            fetchJSON,
+            now: new Date('2026-12-10T00:00:00Z'),
+            parishBatch: 50
+        })
+
+        assert.equal(r.caop, 1)
+        assert.equal(r.removedLegacy, 1)
+        const fundo = Parish.store.find(p => p.codigoine === '050411')
+        assert.ok(fundo)
+        assert.equal(fundo.municipality, 'Fundão')
+        assert.equal(fundo.district, 'Castelo Branco')
+        assert.equal(fundo.municipality_code, '0504')
+        assert.equal(fundo.district_code, '05')
+        assert.equal(fundo.source, 'dgt-caop2025')
+        const capote = Parish.store.find(p => p.name === 'Capote')
+        assert.ok(capote)
+        assert.equal(capote.municipality, 'Fundão')
+        assert.equal(capote.district, 'Castelo Branco')
+        assert.equal(capote.municipality_code, '0504')
+        assert.equal(Parish.store.some(p => p.municipality == null), false)
+        assert.ok(urls.every(u => !/geometry(?!.*skip)/i.test(u) || /skipGeometry=true/.test(u)))
     })
 })
 

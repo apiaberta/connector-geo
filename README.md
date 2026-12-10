@@ -2,7 +2,7 @@
 
 Microservice for Portuguese geographic data (municipalities, districts, parishes, postal codes) sourced from [geoapi.pt](https://geoapi.pt/) / CAOP.
 
-Version **1.1.0** is a memory-oriented release: GeoJSON stays in MongoDB, not in the Node process, and the daily ingest no longer collides with `connector-gtfs`.
+Version **1.1.1** links each parish to its municipality and district (INE/DICOFRE). Version **1.1.0** was a memory-oriented release: GeoJSON stays in MongoDB, not in the Node process, and the daily ingest no longer collides with `connector-gtfs`.
 
 ## Features
 
@@ -23,8 +23,8 @@ The process also serves these under the `/geo` prefix (the gateway strips `/v1` 
 | `GET` | `/geo/districts/:id` | Lookup by `codigoine`. Includes `geojson` by default; pass `?geojson=false` to drop it. |
 | `GET` | `/geo/municipalities` | Paged list (`page`, `limit`, `district`). Omits `geojson` unless `?geojson=true`. |
 | `GET` | `/geo/municipalities/:slug` | Lookup. Includes `geojson` by default; `?geojson=false` drops it. |
-| `GET` | `/geo/municipalities/:slug/parishes` | Parishes of one municipality (loads municipality `name` only). |
-| `GET` | `/geo/parishes` | Optional `?municipality=` filter. |
+| `GET` | `/geo/municipalities/:slug/parishes` | Parishes of one municipality (loads municipality `name` and `codigoine` only). |
+| `GET` | `/geo/parishes` | Optional `?municipality=` filter (name, municipality code `0504`, or parish code `050411`). |
 | `GET` | `/geo/postal/:code` | Postal lookup `XXXX-XXX`, proxied to geoapi.pt. |
 
 List/lookup routes use Mongo projections so geometry is not read from WiredTiger unless the response actually needs it. Responses that include GeoJSON are **not** stored in the in-memory cache.
@@ -48,7 +48,7 @@ Tests (`npm test`) use in-memory stubs. They never connect to MongoDB. `NODE_ENV
 - **Full refresh:** `SYNC_FULL=1` (or `runSync({ full: true })`) refetches geometry.
 - Districts are fetched **one at a time** from `/distrito/{name}`. The connector **never** calls `GET /distritos` or `GET /distritos/municipios` (~17 MiB JSON dumps). Names come from a CAOP catalog of 29 districts/islands plus rows already in Mongo.
 - Municipalities: `GET /municipios` (name list, ~4 KiB) then `/municipio/{name}` with concurrency `SYNC_CONCURRENCY` (default 2). Upserts use `updateOne` (no `new: true` round-trip of the stored GeoJSON).
-- Parishes: `GET /freguesias` (~117 KiB, no geometry) then `bulkWrite` batches of `SYNC_PARISH_BATCH`.
+- Parishes: DGT CAOP 2025 OGC API (`/collections/freguesias/items?skipGeometry=true`, paginated, no polygons) then `GET /freguesias` from geoapi.pt (~117 KiB of `"Parish (Municipality)"` strings, used for islands and as fallback). Municipality/district come from the DICOFRE code (`dtmnfr` / first 4 / first 2 digits) and from already-synced municipalities. Legacy rows with `municipality: null` are deleted after upsert. `bulkWrite` batches of `SYNC_PARISH_BATCH`.
 
 ## Memory
 
@@ -71,14 +71,15 @@ Steady-state RSS should sit with the other small connectors (tens of MiB), with 
 
 - `districts.codigoine` unique
 - `municipalities.codigoine`, `name`, `slug` unique, `district`
-- `parishes.name`, `municipality`, `district`, unique `{ name: 1, municipality: 1 }`
+- `parishes.name`, `municipality`, `district`, unique `{ name: 1, municipality: 1 }`, unique sparse `codigoine`, `municipality_code`, `district_code`
 
 A `synced_at` index was considered for the incremental skip and rejected: 29 districts and 308 municipalities fit in a `{ slug, synced_at }` projection without one.
 
 ## Data Sources
 
-- CAOP (Carta Administrativa Oficial de Portugal)
-- CTT postal codes
+- DGT CAOP 2025 (CC BY 4.0) — parishes with DICOFRE/`dtmnfr`, no geometry in ingest
+- CAOP via geoapi.pt (islands and name list fallback)
+- CTT postal codes (still proxied via geoapi.pt on `/geo/postal/:code`)
 - geoapi.pt
 
 ## License

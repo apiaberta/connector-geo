@@ -4,6 +4,15 @@ import { Parish } from './models/Parish.js'
 import { cache } from './cache.js'
 import { DISTRICT_CATALOG } from './districts.js'
 import {
+    codesFromDicofre,
+    districtCode,
+    foldName,
+    municipalityCode,
+    splitParishLabel
+} from './dicofre.js'
+import {
+    CAOP_API_BASE,
+    CAOP_PAGE_SIZE,
     GEO_API_BASE,
     SYNC_CONCURRENCY,
     SYNC_FETCH_TIMEOUT_MS,
@@ -34,17 +43,75 @@ export function extractCoords(geojson) {
 
 export function parseParishEntry(entry, syncedAt) {
     if (typeof entry === 'string') {
-        return { name: entry, municipality: null, district: null, synced_at: syncedAt }
+        const split = splitParishLabel(entry)
+        if (!split) return null
+        return {
+            name: split.name,
+            municipality: split.municipality,
+            district: null,
+            synced_at: syncedAt,
+            source: 'geoapi.pt'
+        }
     }
     if (!entry || typeof entry !== 'object') return null
     const name = entry.freguesia || entry.Freguesia || entry.name || null
     if (!name) return null
+    const split = splitParishLabel(name)
+    const dicofre = codesFromDicofre(
+        entry.dtmnfr || entry.codigoine || entry.Dicofre || entry.dicofre
+    )
     return {
-        name,
-        municipality: entry.municipio || entry.Municipio || null,
-        district:     entry.distrito || entry.Distrito || null,
-        synced_at:    syncedAt
+        name: split?.name || name,
+        municipality: entry.municipio || entry.Municipio || split?.municipality || null,
+        district:     entry.distrito || entry.Distrito || entry.distrito_ilha || null,
+        codigoine:    dicofre.codigoine,
+        municipality_code: dicofre.municipality_code || municipalityCode(entry.municipality_code),
+        district_code: dicofre.district_code || districtCode(entry.district_code),
+        area_ha:      entry.area_ha != null ? Number(entry.area_ha) : null,
+        synced_at:    syncedAt,
+        source:       entry.source || 'geoapi.pt'
     }
+}
+
+export function linkParishToMunicipality(doc, municipalitiesByName, municipalitiesByCode) {
+    if (!doc) return doc
+    const muni = (doc.municipality && municipalitiesByName.get(foldName(doc.municipality)))
+        || (doc.municipality_code && municipalitiesByCode.get(doc.municipality_code))
+        || null
+    if (!muni) return doc
+    if (!doc.municipality && muni.name) doc.municipality = muni.name
+    if (!doc.district && muni.district) doc.district = muni.district
+    if (!doc.municipality_code && muni.codigoine) {
+        doc.municipality_code = municipalityCode(muni.codigoine)
+    }
+    if (!doc.district_code && (muni.codigoine || muni.district_code)) {
+        doc.district_code = districtCode(muni.codigoine) || districtCode(muni.district_code)
+    }
+    return doc
+}
+
+export async function fetchCaopParishes(get, {
+    caopBase = CAOP_API_BASE,
+    pageSize = CAOP_PAGE_SIZE,
+    now = new Date()
+} = {}) {
+    const docs = []
+    let offset = 0
+    const limit = pageSize
+    while (true) {
+        const url = `${caopBase}/collections/freguesias/items?f=json&limit=${limit}&offset=${offset}&skipGeometry=true`
+        const data = await get(url)
+        const features = Array.isArray(data?.features) ? data.features : []
+        for (const feature of features) {
+            const props = feature?.properties || {}
+            const parsed = parseParishEntry({ ...props, source: 'dgt-caop2025' }, now)
+            if (parsed) docs.push(parsed)
+        }
+        if (features.length < limit) break
+        offset += features.length
+        if (offset > 20_000) break
+    }
+    return docs
 }
 
 export function isFresh(syncedAt, cutoff) {
@@ -108,7 +175,9 @@ function deps(overrides = {}) {
         refreshDays:  overrides.refreshDays ?? SYNC_REFRESH_DAYS,
         concurrency:  overrides.concurrency ?? SYNC_CONCURRENCY,
         parishBatch:  overrides.parishBatch ?? SYNC_PARISH_BATCH,
-        geoBase:      overrides.geoBase || GEO_API_BASE
+        geoBase:      overrides.geoBase || GEO_API_BASE,
+        caopBase:     overrides.caopBase || CAOP_API_BASE,
+        caopPageSize: overrides.caopPageSize ?? CAOP_PAGE_SIZE
     }
 }
 
@@ -238,31 +307,87 @@ export async function syncMunicipalities(overrides = {}) {
     return { upserted, skipped, failed, total: list.length }
 }
 
+function parishWriteOp(doc) {
+    const $set = { ...doc }
+    for (const key of Object.keys($set)) {
+        if ($set[key] == null) delete $set[key]
+    }
+    const filter = doc.codigoine
+        ? { codigoine: doc.codigoine }
+        : { name: doc.name, municipality: doc.municipality }
+    return {
+        updateOne: {
+            filter,
+            update: { $set },
+            upsert: true
+        }
+    }
+}
+
 export async function syncParishes(overrides = {}) {
-    const { Parish: Par, fetchJSON: get, now, parishBatch, geoBase } = deps(overrides)
+    const {
+        Parish: Par,
+        Municipality: Muni,
+        fetchJSON: get,
+        now,
+        parishBatch,
+        geoBase,
+        caopBase,
+        caopPageSize
+    } = deps(overrides)
     console.log('[sync] Fetching parishes...')
+
+    const municipalities = await Muni.find({}, { name: 1, district: 1, codigoine: 1 }).lean()
+    const municipalitiesByName = new Map()
+    const municipalitiesByCode = new Map()
+    for (const row of municipalities) {
+        if (row.name) municipalitiesByName.set(foldName(row.name), row)
+        const code = municipalityCode(row.codigoine)
+        if (code) municipalitiesByCode.set(code, row)
+    }
+
+    let caopDocs = []
+    try {
+        caopDocs = await fetchCaopParishes(get, { caopBase, pageSize: caopPageSize, now })
+        console.log(`[sync] CAOP 2025: ${caopDocs.length} parishes (geometry skipped)`)
+    } catch (err) {
+        console.error('[sync] CAOP 2025 parishes failed:', err.message)
+    }
+
     const data = await get(`${geoBase}/freguesias?json=1`)
     const entries = Array.isArray(data) ? data : []
-    const docs = entries.map(p => parseParishEntry(p, now)).filter(Boolean)
+    const geoapiDocs = entries.map(p => parseParishEntry(p, now)).filter(Boolean)
+
+    const seen = new Set()
+    const docs = []
+    for (const raw of [...caopDocs, ...geoapiDocs]) {
+        const doc = linkParishToMunicipality(raw, municipalitiesByName, municipalitiesByCode)
+        const nameKey = `${foldName(doc.name)}|${foldName(doc.municipality)}`
+        if (doc.codigoine && seen.has(doc.codigoine)) continue
+        if (seen.has(nameKey)) continue
+        if (doc.codigoine) seen.add(doc.codigoine)
+        seen.add(nameKey)
+        docs.push(doc)
+    }
 
     let upserted = 0
     for (let i = 0; i < docs.length; i += parishBatch) {
         const batch = docs.slice(i, i + parishBatch)
-        const ops = batch.map(doc => ({
-            updateOne: {
-                filter: { name: doc.name, municipality: doc.municipality },
-                update: { $set: doc },
-                upsert: true
-            }
-        }))
+        const ops = batch.map(parishWriteOp)
         if (ops.length) {
             await Par.bulkWrite(ops, { ordered: false })
             upserted += ops.length
         }
     }
 
-    console.log(`[sync] Parishes: ${upserted} upserted`)
-    return { upserted }
+    let removedLegacy = 0
+    if (typeof Par.deleteMany === 'function') {
+        const result = await Par.deleteMany({ municipality: null })
+        removedLegacy = result?.deletedCount || 0
+    }
+
+    console.log(`[sync] Parishes: ${upserted} upserted, ${removedLegacy} legacy unlinked rows removed`)
+    return { upserted, removedLegacy, caop: caopDocs.length, geoapi: geoapiDocs.length }
 }
 
 let inflight = null

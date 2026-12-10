@@ -4,6 +4,17 @@ import { Parish as ParishModel } from './models/Parish.js'
 import { cache as defaultCache } from './cache.js'
 import { GEO_API_BASE, TTL } from './config.js'
 import { geojsonProjection, wantsGeoJSON } from './projections.js'
+import { escapeRegex, municipalityCode, parishMunicipalityFilter } from './dicofre.js'
+
+const PARISH_LIST_PROJECTION = {
+    _id: 0,
+    name: 1,
+    municipality: 1,
+    district: 1,
+    codigoine: 1,
+    municipality_code: 1,
+    district_code: 1
+}
 
 export function createRoutes({
     cache = defaultCache,
@@ -114,22 +125,27 @@ export function createRoutes({
         fastify.get('/municipalities/:slug/parishes', async (req, reply) => {
             const muni = await Municipality.findOne(
                 { slug: req.params.slug },
-                { name: 1 }
+                { name: 1, codigoine: 1 }
             ).lean()
             if (!muni) return reply.code(404).send({ error: 'Municipality not found' })
 
-            const parishes = await Parish.find(
-                { municipality: new RegExp(`^${muni.name}$`, 'i') },
-                { _id: 0, name: 1, district: 1 }
-            ).sort({ name: 1 }).lean()
+            const code = municipalityCode(muni.codigoine)
+            const filter = {
+                $or: [
+                    { municipality: new RegExp(`^${escapeRegex(muni.name)}$`, 'i') },
+                    ...(code ? [{ municipality_code: code }] : [])
+                ]
+            }
+            const parishes = await Parish.find(filter, PARISH_LIST_PROJECTION)
+                .sort({ name: 1 }).lean()
 
             return { municipality: muni.name, count: parishes.length, data: parishes }
         })
 
         fastify.get('/parishes', async (req) => {
             const { municipality } = req.query
-            const filter = municipality ? { municipality: new RegExp(municipality, 'i') } : {}
-            const docs = await Parish.find(filter, { _id: 0, name: 1, municipality: 1, district: 1 })
+            const filter = parishMunicipalityFilter(municipality)
+            const docs = await Parish.find(filter, PARISH_LIST_PROJECTION)
                 .sort({ name: 1 })
                 .lean()
             return { count: docs.length, data: docs }
