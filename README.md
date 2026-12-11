@@ -8,7 +8,7 @@ Version **1.2.0** adds an open-data streets/addresses API (`/postal`) from INE B
 
 - Administrative divisions (CAOP 2025 / DGT)
 - Open-data streets and addresses (INE Base Nacional de Moradas + OSM Geofabrik)
-- Postal codes (CTT, via geoapi.pt) on `/geo/postal/:code` only — unchanged
+- Postal codes (CTT, via geoapi.pt) on `/geo/postal/:code` — existing fields kept; `arruamentos` added and `ruas` filled from `partes` when present
 - District / municipality / parish hierarchy
 
 ## Endpoints
@@ -26,7 +26,7 @@ The process also serves these under the `/geo` and `/postal` prefixes (the gatew
 | `GET` | `/geo/municipalities/:slug` | Lookup. Includes `geojson` by default; `?geojson=false` drops it. |
 | `GET` | `/geo/municipalities/:slug/parishes` | Parishes of one municipality (loads municipality `name` and `codigoine` only). |
 | `GET` | `/geo/parishes` | Optional `?municipality=` filter (name, municipality code `0504`, or parish code `050411`). |
-| `GET` | `/geo/postal/:code` | Postal lookup `XXXX-XXX`, proxied to geoapi.pt. **Unchanged in 1.2.0.** |
+| `GET` | `/geo/postal/:code` | Postal lookup `XXXX-XXX`, proxied to geoapi.pt. Existing fields (`partes`, `pontos`, …) are unchanged. Adds `arruamentos` (`arteria`, optional `localidade`/`local`). When `partes` has street names, `ruas` is the deduplicated list of full names instead of abbreviated upstream strings. |
 | `GET` | `/postal/health` | Prefixed health for the streets/addresses API. |
 | `GET` | `/postal/meta` | Sources, counts, last sync, **partial CP7 coverage**. |
 | `GET` | `/postal/search?q=` | Street/locality/CP text search. Filters: `municipality`, `parish`, `district`, `cp4`. `page`/`limit`. |

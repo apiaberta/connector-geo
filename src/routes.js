@@ -5,6 +5,7 @@ import { cache as defaultCache } from './cache.js'
 import { GEO_API_BASE, TTL } from './config.js'
 import { geojsonProjection, wantsGeoJSON } from './projections.js'
 import { exactNameRegex, foldName, municipalityCode, parishMunicipalityFilter } from './dicofre.js'
+import { enrichPostalCodeResponse } from './postal/cp-response.js'
 
 const PARISH_LIST_PROJECTION = {
     _id: 0,
@@ -174,7 +175,7 @@ export function createRoutes({
             try {
                 const res = await fetchImpl(`${geoBase}/cp/${encodeURIComponent(code)}?json=1`)
                 if (!res.ok) return reply.code(404).send({ error: 'Postal code not found' })
-                const data = await res.json()
+                const data = enrichPostalCodeResponse(await res.json())
                 cache.set(cacheKey, data, TTL.postal)
                 return data
             } catch {

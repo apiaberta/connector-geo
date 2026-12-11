@@ -283,7 +283,46 @@ describe('HTTP routes', () => {
         const ok = await ctx.app.inject({ method: 'GET', url: '/geo/postal/1000-001' })
         assert.equal(ok.statusCode, 200)
         assert.equal(ok.json().CP, '1000-001')
+        assert.deepEqual(ok.json().arruamentos, [])
         assert.ok(ctx.cache.get('postal:1000-001'))
+        assert.deepEqual(ctx.cache.get('postal:1000-001').arruamentos, [])
+    })
+
+    it('GET /geo/postal/:code adds arruamentos and full ruas from partes', async () => {
+        if (ctx.app) await ctx.app.close()
+        const payload = {
+            CP: '2630-011',
+            CP4: '2630',
+            CP3: '011',
+            Distrito: 'Lisboa',
+            Concelho: 'Arruda dos Vinhos',
+            Localidade: ['Alcareia', 'Arranhó'],
+            'Designação Postal': 'ARRANHÓ',
+            partes: [
+                { Artéria: 'Rua Principal', Localidade: 'Alcareia', Local: '' },
+                { Artéria: 'Travessa do Moinho', Localidade: 'Arranhó', Local: '' },
+                { Artéria: 'Travessa do Moinho', Localidade: 'Arranhó', Local: 'A-do-Baço' },
+                { Artéria: 'Rua 25 de Abril', Localidade: 'Arranhó', Local: 'A-do-Baço' }
+            ],
+            pontos: [{ id: 'pt.ine.add.1', rua: 'R PRINCIPAL' }],
+            ruas: ['R PRINCIPAL', 'R 25 DE ABRIL']
+        }
+        ctx = await makeApp({
+            fetchImpl: async () => ({ ok: true, async json() { return structuredClone(payload) } })
+        })
+        const res = await ctx.app.inject({ method: 'GET', url: '/geo/postal/2630-011' })
+        assert.equal(res.statusCode, 200)
+        const body = res.json()
+        assert.equal(body.CP, '2630-011')
+        assert.deepEqual(body.Localidade, ['Alcareia', 'Arranhó'])
+        assert.equal(body.partes.length, 4)
+        assert.deepEqual(body.ruas, ['Rua Principal', 'Travessa do Moinho', 'Rua 25 de Abril'])
+        assert.deepEqual(body.arruamentos, [
+            { arteria: 'Rua Principal', localidade: 'Alcareia' },
+            { arteria: 'Travessa do Moinho', localidade: 'Arranhó', local: 'A-do-Baço' },
+            { arteria: 'Rua 25 de Abril', localidade: 'Arranhó', local: 'A-do-Baço' }
+        ])
+        assert.ok(ctx.cache.get('postal:2630-011').arruamentos)
     })
 
     it('returns 404 for unknown district and municipality', async () => {
